@@ -198,8 +198,7 @@ class _ShellState extends State<Shell> {
     if (!mounted) return;
     if (err == null) {
       setState(() => _page = ShellPage.room);
-      // 开房即自动探测公网映射;探测失败只留在房间页提示,不影响进房。
-      unawaited(app.probePublic());
+      // 公网探测改为手动:自动探测会向第三方 STUN 服务器发送本机公网地址,须由用户主动点击。
       return;
     }
     // 权限类错误由 AppState.permissionError 的统一弹框承接(即使已经提权);

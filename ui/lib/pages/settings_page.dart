@@ -421,6 +421,22 @@ class _SettingsPageState extends State<SettingsPage> {
                 hint: app.langs.t('set.licenseHint'),
                 ctl: EgTag(app.langs.t('tag.apache')),
               ),
+              _Row(
+                title: app.langs.t('set.privacy'),
+                ctl: EgButton(
+                  label: app.langs.t('btn.view'),
+                  small: true,
+                  onPressed: () => showPolicyDialog(context, app, titleKey: 'set.privacy', bodyKey: 'privacy.body'),
+                ),
+              ),
+              _Row(
+                title: app.langs.t('set.terms'),
+                ctl: EgButton(
+                  label: app.langs.t('btn.view'),
+                  small: true,
+                  onPressed: () => showPolicyDialog(context, app, titleKey: 'set.terms', bodyKey: 'terms.body'),
+                ),
+              ),
             ],
           ),
         ),
@@ -1244,6 +1260,29 @@ class _StepBtnState extends State<_StepBtn> {
       ),
     );
   }
+}
+
+// 政策文本弹窗:隐私政策/用户协议的长文以可滚动可选文本呈现。
+void showPolicyDialog(BuildContext context, AppState app, {required String titleKey, required String bodyKey}) {
+  final c = Eg.of(context).c;
+  showDialog<void>(
+    context: context,
+    builder: (dialogContext) => EgSkinDialog(
+      title: app.langs.t(titleKey),
+      child: SizedBox(
+        height: 420,
+        child: SingleChildScrollView(
+          child: SelectableText(
+            app.langs.t(bodyKey),
+            style: egText(c, size: 12.5, color: c.muted, height: 1.7),
+          ),
+        ),
+      ),
+      actions: [
+        EgButton(label: app.langs.t('btn.close'), small: true, onPressed: () => Navigator.of(dialogContext).pop()),
+      ],
+    ),
+  );
 }
 
 // 一行设置:左标题+注脚,右控件;行间靠留白区分,不画分隔线。
