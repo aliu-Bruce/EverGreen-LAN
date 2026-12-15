@@ -214,7 +214,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
     if (_open) {
       _close();
     } else {
-      _anim.forward(from: 0);
+      _anim.animateWith(SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 380, ratio: 0.85), 0, 1, 0));
       _controller.show();
       setState(() {});
     }
@@ -237,7 +237,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
     return OverlayPortal(
       controller: _controller,
       overlayChildBuilder: (context) {
-        final curve = CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic);
+        // 弹簧值直接用(在 AnimatedBuilder 内取,不再叠曲线);
         // 触发器在屏幕下方时菜单改为向上展开,并限高+可滚动,避免被窗口底部截断。
         final mq = MediaQuery.maybeOf(context);
         final view = View.of(context);
@@ -271,14 +271,17 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
                 constraints: BoxConstraints(maxHeight: maxHeight),
                 child: SingleChildScrollView(
                   child: AnimatedBuilder(
-                    animation: curve,
-                    builder: (context, child) => Opacity(
-                      opacity: curve.value,
-                      child: Transform.translate(
-                        offset: Offset(0, (1 - curve.value) * (openUp ? 6 : -6)),
-                        child: child,
-                      ),
-                    ),
+                    animation: _anim,
+                    builder: (context, child) {
+                      final t = _anim.value.clamp(0.0, 1.0); // 弹簧值直接用,不再叠曲线
+                      return Opacity(
+                        opacity: t,
+                        child: Transform.translate(
+                          offset: Offset(0, (1 - t) * (openUp ? 6 : -6)),
+                          child: child,
+                        ),
+                      );
+                    },
                     child: Material(
                   color: c.panel,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24), side: BorderSide(color: c.line2)),

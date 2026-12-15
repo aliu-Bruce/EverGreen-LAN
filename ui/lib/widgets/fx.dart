@@ -2,28 +2,45 @@
 // 原则:一切出现即淡入并上浮,次序即层级;系统开启"减少动态效果"时全部瞬时。
 import 'dart:math';
 
+import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 
-// 页面入场:逐个子元素上浮淡入,60ms 递进;旧页离场不演,新页独自入。
-class StaggerIn extends StatefulWidget {
+// 页面入场:逐个子元素上浮淡入,60ms 递进;每项由弹簧独立驱动,可打断续走。
+// 旧页离场不演,新页独自入;系统开启"减少动态效果"时全部瞬时。
+class StaggerIn extends StatelessWidget {
   final List<Widget> children;
   final double spacing; // 子项间距:默认 0(各页面自管间距),设置页传原型的 16。
   const StaggerIn({super.key, required this.children, this.spacing = 0});
 
   @override
-  State<StaggerIn> createState() => _StaggerInState();
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < children.length; i++) ...[
+          if (i > 0 && spacing > 0) SizedBox(height: spacing),
+          _StaggerChild(index: i, child: children[i]),
+        ],
+      ],
+    );
+  }
 }
 
-class _StaggerInState extends State<StaggerIn> with SingleTickerProviderStateMixin {
-  late final AnimationController _ctl = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 540),
-  );
+class _StaggerChild extends StatefulWidget {
+  final int index;
+  final Widget child;
+  const _StaggerChild({required this.index, required this.child});
+
+  @override
+  State<_StaggerChild> createState() => _StaggerChildState();
+}
+
+class _StaggerChildState extends State<_StaggerChild> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctl = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
   bool _started = false;
 
-  // 入场判定放在 didChangeDependencies:initState 里不可查询继承。
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -31,9 +48,14 @@ class _StaggerInState extends State<StaggerIn> with SingleTickerProviderStateMix
     _started = true;
     if (MediaQuery.disableAnimationsOf(context)) {
       _ctl.value = 1;
-    } else {
-      _ctl.forward();
+      return;
     }
+    Future<void>.delayed(Duration(milliseconds: widget.index * 60), () {
+      if (!mounted) return;
+      _ctl.animateWith(
+        SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 200, ratio: 0.85), 0, 1, 0),
+      );
+    });
   }
 
   @override
@@ -44,53 +66,20 @@ class _StaggerInState extends State<StaggerIn> with SingleTickerProviderStateMix
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return widget.child;
     return AnimatedBuilder(
       animation: _ctl,
-      builder: (context, child) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = 0; i < widget.children.length; i++) ...[
-              if (i > 0 && widget.spacing > 0) SizedBox(height: widget.spacing),
-              _StaggerChild(
-                controller: _ctl,
-                index: i,
-                child: widget.children[i],
-              ),
-            ],
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _StaggerChild extends StatelessWidget {
-  final AnimationController controller;
-  final int index;
-  final Widget child;
-  const _StaggerChild({required this.controller, required this.index, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    final reduced = MediaQuery.disableAnimationsOf(context);
-    if (reduced) return child;
-    final start = (index * 0.06).clamp(0.0, 0.6);
-    return AnimatedBuilder(
-      animation: controller,
       builder: (context, _) {
-        final raw = ((controller.value - start) / (1 - start)).clamp(0.0, 1.0);
-        // 位移走 easeOutCubic,缩放走 easeOutBack:落位时有一点点弹性。
-        final move = Curves.easeOutCubic.transform(raw);
-        final pop = Curves.easeOutBack.transform(raw);
+        final raw = _ctl.value;
+        final t = raw.clamp(0.0, 1.0);
         return Opacity(
-          opacity: move,
+          opacity: t,
           child: Transform.translate(
-            offset: Offset(0, (1 - move) * 18),
+            offset: Offset(0, (1 - t) * 18),
             child: Transform.scale(
-              scale: 0.975 + 0.025 * pop,
+              scale: 0.975 + 0.025 * raw,
               alignment: Alignment.topCenter,
-              child: child,
+              child: widget.child,
             ),
           ),
         );
@@ -98,7 +87,6 @@ class _StaggerChild extends StatelessWidget {
     );
   }
 }
-
 // 三点跳动的进度指示:等宽终端行的"正在做"状态。
 class HopSpinner extends StatefulWidget {
   final EgColors c;
@@ -204,37 +192,329 @@ class _PulsingState extends State<_Pulsing> with SingleTickerProviderStateMixin 
   }
 }
 
-// 图标徽章:M3 Expressive 的大图标座。形状是不对称圆角的"鹅卵石",
-// 同一类东西始终用同一种座形;填充由 FILL 轴控制,选中态满填充。
+// ---- M3 Expressive 形状库 ----
+// 覆盖官方形状家族:圆、饼干形(cookie)、三叶草(clover)、花(flower)、太阳(sunny)、
+// 爆发(star)、鹅卵石(pebble)、方圆(square/pill/oval/puffy)、多边形与心形、拱形。
+// 以单位空间参数生成后缩放进目标尺寸;多边形类经 Chaikin 圆角化,极坐标类采样成型。
+enum EgShapeKind {
+  circle, cookie4, cookie6, cookie7, cookie9, cookie12,
+  clover4, clover8, flower5, flower8, sunny, softBurst, burst, boom,
+  pebble, puffy, square, pill, oval, diamond, triangle, pentagon, gem, heart, arch,
+}
+
+Path egShapePath(EgShapeKind kind, Size size) {
+  final w = size.width, h = size.height;
+  final cx = w / 2, cy = h / 2;
+  final rMax = min(w, h) / 2;
+  Offset pt(double angle, double r) => Offset(cx + r * cos(angle), cy + r * sin(angle));
+
+  Path polar(double Function(double) radiusOf, {int samples = 96}) {
+    final p = Path();
+    for (var i = 0; i < samples; i++) {
+      final a = 2 * pi * i / samples;
+      final q = pt(a, radiusOf(a));
+      if (i == 0) {
+        p.moveTo(q.dx, q.dy);
+      } else {
+        p.lineTo(q.dx, q.dy);
+      }
+    }
+    p.close();
+    return p;
+  }
+
+  List<Offset> verts(int n, double start) => [
+        for (var i = 0; i < n; i++) pt(start + 2 * pi * i / n, rMax),
+      ];
+
+  switch (kind) {
+    case EgShapeKind.circle:
+      return Path()..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: rMax));
+    case EgShapeKind.square:
+      return Path()
+        ..addRRect(RRect.fromRectAndRadius(
+          Rect.fromLTWH(cx - rMax, cy - rMax, 2 * rMax, 2 * rMax),
+          Radius.circular(rMax * 0.42),
+        ));
+    case EgShapeKind.pill:
+      return Path()
+        ..addRRect(RRect.fromRectAndRadius(
+          Rect.fromLTWH(cx - rMax, cy - rMax, 2 * rMax, 2 * rMax),
+          Radius.circular(rMax),
+        ));
+    case EgShapeKind.oval:
+      return Path()..addOval(Rect.fromCenter(center: Offset(cx, cy), width: w * 0.84, height: h));
+    case EgShapeKind.cookie4:
+      return _roundedPolygon(verts(4, -pi / 2), 0.30, 2);
+    case EgShapeKind.cookie6:
+      return _roundedPolygon(verts(6, 0), 0.30, 2);
+    case EgShapeKind.cookie7:
+      return _roundedPolygon(verts(7, -pi / 2), 0.30, 2);
+    case EgShapeKind.cookie9:
+      return _roundedPolygon(verts(9, -pi / 2), 0.32, 2);
+    case EgShapeKind.cookie12:
+      return _roundedPolygon(verts(12, -pi / 2), 0.34, 2);
+    case EgShapeKind.diamond:
+      return _roundedPolygon(verts(4, -pi / 2), 0.10, 1);
+    case EgShapeKind.triangle:
+      return _roundedPolygon(verts(3, -pi / 2), 0.16, 2);
+    case EgShapeKind.pentagon:
+      return _roundedPolygon(verts(5, -pi / 2), 0.20, 2);
+    case EgShapeKind.gem:
+      return _roundedPolygon([
+        Offset(cx - rMax * 0.42, cy - rMax * 0.92),
+        Offset(cx + rMax * 0.42, cy - rMax * 0.92),
+        Offset(cx + rMax * 0.98, cy - rMax * 0.10),
+        Offset(cx, cy + rMax * 0.98),
+        Offset(cx - rMax * 0.98, cy - rMax * 0.10),
+      ], 0.12, 1);
+    case EgShapeKind.clover4:
+      return polar((a) => rMax * (0.80 + 0.20 * pow(0.5 + 0.5 * cos(4 * a), 0.8).toDouble()));
+    case EgShapeKind.clover8:
+      return polar((a) => rMax * (0.87 + 0.13 * pow(0.5 + 0.5 * cos(8 * a), 0.8).toDouble()));
+    case EgShapeKind.flower5:
+      return polar((a) => rMax * (0.70 + 0.30 * pow(0.5 + 0.5 * cos(5 * a), 0.65).toDouble()));
+    case EgShapeKind.flower8:
+      return polar((a) => rMax * (0.79 + 0.21 * pow(0.5 + 0.5 * cos(8 * a), 0.65).toDouble()));
+    case EgShapeKind.puffy:
+      return polar((a) => rMax * (0.88 + 0.12 * (0.5 + 0.5 * cos(5 * a))));
+    case EgShapeKind.sunny:
+      return polar((a) => rMax * (0.93 + 0.07 * sin(18 * a)));
+    case EgShapeKind.softBurst:
+      return polar((a) => rMax * (0.80 + 0.20 * pow(0.5 + 0.5 * cos(12 * a), 0.35).toDouble()), samples: 144);
+    case EgShapeKind.burst:
+      return _starPath(12, 0.80, cx, cy, rMax, -pi / 2);
+    case EgShapeKind.boom:
+      const factors = [1.0, 0.82, 0.95, 0.78, 1.0, 0.88, 0.74, 0.97, 0.84, 1.0, 0.8, 0.92];
+      return _starPath(12, 0.80, cx, cy, rMax, -pi / 2, factors: factors);
+    case EgShapeKind.pebble:
+      return polar((a) => rMax * (1 + 0.05 * cos(a - 0.7) + 0.03 * cos(2 * a + 1.3)) / 1.08);
+    case EgShapeKind.heart:
+      final p = Path();
+      p.moveTo(cx, cy + rMax * 0.88);
+      p.cubicTo(cx - rMax * 1.05, cy + rMax * 0.28, cx - rMax * 0.52, cy - rMax * 0.88, cx, cy - rMax * 0.34);
+      p.cubicTo(cx + rMax * 0.52, cy - rMax * 0.88, cx + rMax * 1.05, cy + rMax * 0.28, cx, cy + rMax * 0.88);
+      p.close();
+      return p;
+    case EgShapeKind.arch:
+      return Path()
+        ..addRRect(RRect.fromRectAndCorners(
+          Rect.fromLTWH(cx - rMax, cy - rMax, 2 * rMax, 2 * rMax),
+          topLeft: Radius.circular(rMax),
+          topRight: Radius.circular(rMax),
+          bottomLeft: Radius.circular(rMax * 0.18),
+          bottomRight: Radius.circular(rMax * 0.18),
+        ));
+  }
+}
+
+// 多边形圆角化:Chaikin 角切割,cut 越大越圆。
+Path _roundedPolygon(List<Offset> vertsList, double cut, int iterations) {
+  var pts = vertsList;
+  for (var k = 0; k < iterations; k++) {
+    final out = <Offset>[];
+    for (var i = 0; i < pts.length; i++) {
+      final a = pts[i];
+      final b = pts[(i + 1) % pts.length];
+      out.add(Offset.lerp(a, b, cut)!);
+      out.add(Offset.lerp(a, b, 1 - cut)!);
+    }
+    pts = out;
+  }
+  final p = Path()..moveTo(pts.first.dx, pts.first.dy);
+  for (var i = 1; i < pts.length; i++) {
+    p.lineTo(pts[i].dx, pts[i].dy);
+  }
+  p.close();
+  return p;
+}
+
+Path _starPath(int spikes, double inner, double cx, double cy, double rMax, double start, {List<double>? factors}) {
+  final p = Path();
+  final total = spikes * 2;
+  for (var i = 0; i < total; i++) {
+    final a = start + pi * i / spikes;
+    final isTip = i.isEven;
+    final f = isTip ? (factors != null ? factors[i ~/ 2] : 1.0) : inner;
+    final q = Offset(cx + rMax * f * cos(a), cy + rMax * f * sin(a));
+    if (i == 0) {
+      p.moveTo(q.dx, q.dy);
+    } else {
+      p.lineTo(q.dx, q.dy);
+    }
+  }
+  p.close();
+  return p;
+}
+
+class _ShapeFillPainter extends CustomPainter {
+  final EgShapeKind kind;
+  final Color color;
+  const _ShapeFillPainter(this.kind, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(egShapePath(kind, size), Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_ShapeFillPainter old) => old.kind != kind || old.color != color;
+}
+
+class _PathFillPainter extends CustomPainter {
+  final Path path;
+  final Color color;
+  const _PathFillPainter(this.path, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_PathFillPainter old) => !identical(old.path, path) || old.color != color;
+}
+
+// 形状座:给图标/内容垫一层库形状底色。
+class EgShapeSeat extends StatelessWidget {
+  final EgShapeKind kind;
+  final double size;
+  final Color color;
+  final Widget child;
+  const EgShapeSeat({super.key, required this.kind, required this.size, required this.color, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned.fill(child: CustomPaint(painter: _ShapeFillPainter(kind, color))),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+// 形状变形:两形状间往返的缓慢变形(采样点插值),用于英雄图标座的氛围层。
+class EgShapeMorph extends StatefulWidget {
+  final EgShapeKind from;
+  final EgShapeKind to;
+  final double size;
+  final Color color;
+  final Duration duration;
+  const EgShapeMorph({
+    super.key,
+    required this.from,
+    required this.to,
+    required this.size,
+    required this.color,
+    this.duration = const Duration(milliseconds: 2800),
+  });
+
+  @override
+  State<EgShapeMorph> createState() => _EgShapeMorphState();
+}
+
+class _EgShapeMorphState extends State<EgShapeMorph> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctl = AnimationController(vsync: this, duration: widget.duration)..repeat(reverse: true);
+  late List<Offset> _a = _sample(widget.from);
+  late List<Offset> _b = _sample(widget.to);
+
+  static List<Offset> _sample(EgShapeKind kind) {
+    final path = egShapePath(kind, const Size(100, 100));
+    final metric = path.computeMetrics().first;
+    const n = 72;
+    final pts = <Offset>[];
+    for (var i = 0; i < n; i++) {
+      final tan = metric.getTangentForOffset(metric.length * i / n);
+      final p = tan?.position ?? Offset.zero;
+      pts.add(Offset(p.dx / 100, p.dy / 100));
+    }
+    return pts;
+  }
+
+  @override
+  void didUpdateWidget(EgShapeMorph oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.from != widget.from) _a = _sample(widget.from);
+    if (oldWidget.to != widget.to) _b = _sample(widget.to);
+    if (oldWidget.duration != widget.duration) {
+      _ctl.duration = widget.duration;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  Path _morphPath(double t) {
+    final pts = [
+      for (var i = 0; i < _a.length; i++) Offset.lerp(_a[i], _b[i], t)!,
+    ];
+    Offset sc(Offset o) => Offset(o.dx * widget.size, o.dy * widget.size);
+    Offset mid(Offset x, Offset y) => Offset((x.dx + y.dx) / 2, (x.dy + y.dy) / 2);
+    final p = Path();
+    final first = sc(pts.first);
+    final start = mid(sc(pts.last), first);
+    p.moveTo(start.dx, start.dy);
+    for (var i = 0; i < pts.length; i++) {
+      final cur = sc(pts[i]);
+      final nxt = sc(pts[(i + 1) % pts.length]);
+      final m = mid(cur, nxt);
+      p.quadraticBezierTo(cur.dx, cur.dy, m.dx, m.dy);
+    }
+    p.close();
+    return p;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return CustomPaint(
+        painter: _ShapeFillPainter(widget.to, widget.color),
+        size: Size(widget.size, widget.size),
+      );
+    }
+    return AnimatedBuilder(
+      animation: _ctl,
+      builder: (context, _) {
+        final t = Curves.easeInOut.transform(_ctl.value);
+        return CustomPaint(
+          painter: _PathFillPainter(_morphPath(t), widget.color),
+          size: Size(widget.size, widget.size),
+        );
+      },
+    );
+  }
+}
+
+// 图标徽章:M3 Expressive 的大图标座,底是库形状而非普通圆角矩形。
 class EgHeroIcon extends StatelessWidget {
   final IconData icon;
   final double size;
   final Color? seatColor;
   final Color? iconColor;
   final double fill;
-  const EgHeroIcon({super.key, required this.icon, this.size = 96, this.seatColor, this.iconColor, this.fill = 1});
+  final EgShapeKind shape;
+  const EgHeroIcon({super.key, required this.icon, this.size = 96, this.seatColor, this.iconColor, this.fill = 1, this.shape = EgShapeKind.pebble});
 
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: seatColor ?? c.accDim,
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(size * 0.38),
-          topRight: Radius.circular(size * 0.16),
-          bottomLeft: Radius.circular(size * 0.16),
-          bottomRight: Radius.circular(size * 0.38),
-        ),
-      ),
-      child: Icon(icon, size: size * 0.56, color: iconColor ?? c.acc, fill: fill, weight: 650),
+    return EgShapeSeat(
+      kind: shape,
+      size: size,
+      color: seatColor ?? c.accDim,
+      child: Icon(icon, size: size * 0.5, color: iconColor ?? c.acc, fill: fill, weight: 650),
     );
   }
 }
-
 // 小图标座:行首与卡片头共用。圆角方座 + tonal 底色,不用边线分隔。
 class EgSeat extends StatelessWidget {
   final IconData icon;
@@ -274,7 +554,7 @@ class EgEmptyHero extends StatelessWidget {
       decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(32)),
       child: Column(
         children: [
-          EgHeroIcon(icon: icon),
+          EgHeroIcon(icon: icon, shape: EgShapeKind.cookie9),
           const SizedBox(height: 20),
           Text(title, style: egDisplay(c, size: 18)),
           const SizedBox(height: 8),

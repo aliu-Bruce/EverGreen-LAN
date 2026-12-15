@@ -98,7 +98,17 @@ class _OnboardingState extends State<Onboarding> {
         return Column(
           key: key,
           children: [
-            EgHeroIcon(icon: Symbols.forest_rounded, size: 112),
+            SizedBox(
+              width: 150,
+              height: 150,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  EgShapeMorph(from: EgShapeKind.cookie9, to: EgShapeKind.clover4, size: 150, color: c.accDim),
+                  Icon(Symbols.forest_rounded, size: 60, color: c.acc, fill: 1, weight: 500),
+                ],
+              ),
+            ),
             const SizedBox(height: 18),
             Text(app.langs.t('ob.w1'), style: egDisplay(c, size: 24, letterSpacing: -0.01), textAlign: TextAlign.center),
             const SizedBox(height: 10),

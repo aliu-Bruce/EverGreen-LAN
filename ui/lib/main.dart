@@ -416,7 +416,7 @@ class _CoreErrorDialogState extends State<_CoreErrorDialog> {
   }
 }
 
-class _PageSwitcher extends StatelessWidget {
+class _PageSwitcher extends StatefulWidget {
   final ShellPage page;
   final VoidCallback goHome;
   final VoidCallback onCreate;
@@ -424,50 +424,105 @@ class _PageSwitcher extends StatelessWidget {
   const _PageSwitcher({required this.page, required this.goHome, required this.onCreate, required this.onJoin});
 
   @override
-  Widget build(BuildContext context) {
-    final Widget child = switch (page) {
+  State<_PageSwitcher> createState() => _PageSwitcherState();
+}
+
+class _PageSwitcherState extends State<_PageSwitcher> with SingleTickerProviderStateMixin {
+  // 切页动画由物理弹簧驱动:新页自下方升起淡入,旧页快速淡出(不演离场)。
+  late final AnimationController _ctl = AnimationController(vsync: this, duration: const Duration(milliseconds: 500));
+  Widget? _previous;
+  late Widget _current;
+
+  @override
+  void initState() {
+    super.initState();
+    _current = _buildChild(widget.page);
+    _ctl.value = 1;
+    _ctl.addStatusListener((s) {
+      if (s == AnimationStatus.completed && mounted) {
+        setState(() => _previous = null);
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(_PageSwitcher oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page == widget.page) return;
+    _previous = _current;
+    _current = _buildChild(widget.page);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _previous = null;
+      _ctl.value = 1;
+      return;
+    }
+    _ctl.value = 0;
+    _ctl.animateWith(
+      SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 200, ratio: 0.85), 0, 1, 0),
+    );
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  Widget _buildChild(ShellPage page) {
+    return switch (page) {
       ShellPage.home => HomePage(
           key: const ValueKey('home'),
           go: (target) {
             switch (target) {
               case EgPageTarget.join:
-                onJoin();
+                widget.onJoin();
               case EgPageTarget.create:
-                onCreate();
+                widget.onCreate();
             }
           },
         ),
-      ShellPage.join => JoinPage(key: const ValueKey('join'), goHome: goHome),
-      ShellPage.room => RoomPage(key: const ValueKey('room'), goHome: goHome, onCreate: onCreate, onJoin: onJoin),
+      ShellPage.join => JoinPage(key: const ValueKey('join'), goHome: widget.goHome),
+      ShellPage.room => RoomPage(key: const ValueKey('room'), goHome: widget.goHome, onCreate: widget.onCreate, onJoin: widget.onJoin),
       ShellPage.chat => const ChatPage(),
       ShellPage.settings => const SettingsPage(),
     };
-    return AnimatedSwitcher(
-      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 260),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, anim) {
-        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
-        return FadeTransition(
-          opacity: curved,
-          child: SlideTransition(
-            position: Tween(begin: const Offset(0, 0.03), end: Offset.zero).animate(curved),
-            child: ScaleTransition(
-              scale: Tween(begin: 0.985, end: 1.0).animate(curved),
-              child: child,
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctl,
+      builder: (context, _) {
+        final t = _ctl.value.clamp(0.0, 1.0);
+        final prev = _previous;
+        return Stack(
+          alignment: Alignment.topCenter,
+          children: [
+            if (prev != null && t < 1)
+              Opacity(
+                opacity: (1 - t).clamp(0.0, 1.0),
+                child: Transform.translate(
+                  offset: Offset(0, 12 * t),
+                  child: IgnorePointer(child: prev),
+                ),
+              ),
+            Opacity(
+              opacity: t,
+              child: Transform.translate(
+                offset: Offset(0, (1 - t) * 24),
+                child: Transform.scale(
+                  scale: 0.985 + 0.015 * t,
+                  alignment: Alignment.topCenter,
+                  child: _current,
+                ),
+              ),
             ),
-          ),
+          ],
         );
       },
-      layoutBuilder: (currentChild, previousChildren) => Stack(
-        alignment: Alignment.topCenter,
-        children: [...previousChildren, if (currentChild != null) currentChild],
-      ),
-      child: child,
     );
   }
 }
-
 // 侧栏:品牌、四个导航项、状态与身份;活动项以整栏唯一的滑动点表达。
 class Rail extends StatefulWidget {
   final ShellPage page;
