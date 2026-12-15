@@ -54,6 +54,8 @@ class TransferTask {
 }
 
 // 一条聊天消息:toIP 为空表示群聊,否则是发给该成员的私聊。
+// 文件消息以气泡形式出现在同一时间线里:transferIds 关联传输任务,
+// fileState/fileDone 由传输事件同步更新(a awaiting 等接收)。
 class ChatMessage {
   final String id;
   final String fromIP;
@@ -62,13 +64,30 @@ class ChatMessage {
   final String text;
   final int ts; // Unix 毫秒
 
-  const ChatMessage({
+  final bool isFile;
+  final List<String> transferIds;
+  final String fileName;
+  final int fileSize;
+  String fileState; // awaiting / active / done / failed / rejected
+  int fileDone;
+  String? filePath;
+  String? fileError;
+
+  ChatMessage({
     required this.id,
     required this.fromIP,
     required this.fromName,
     required this.toIP,
     required this.text,
     required this.ts,
+    this.isFile = false,
+    this.transferIds = const [],
+    this.fileName = '',
+    this.fileSize = 0,
+    this.fileState = '',
+    this.fileDone = 0,
+    this.filePath,
+    this.fileError,
   });
 }
 
@@ -101,6 +120,8 @@ class AppState extends ChangeNotifier {
 
   // 聊天与通话:房间内消息流、成员名册(主机推送)、延迟表与一对一通话状态。
   List<ChatMessage> chatMessages = [];
+  int unreadChat = 0; // 对端新消息/新文件数(聊天页打开时清零)
+  bool chatPageActive = false; // 聊天页在栈上时不计未读
   List<Map<String, dynamic>> roster = []; // 主机推送的全员名单(成员侧用),主机侧为空顶替用 members
   Map<String, int> latencies = {}; // 隧道 IP → 往返毫秒
   String callPhase = 'idle'; // idle / outgoing / incoming / active / ended
@@ -714,6 +735,146 @@ class AppState extends ChangeNotifier {
     if (chatMessages.length > 300) {
       chatMessages.removeRange(0, chatMessages.length - 300);
     }
+    if (from != (selfIp ?? '') && !chatPageActive) unreadChat++;
+  }
+
+  void clearUnreadChat() {
+    if (unreadChat == 0) return;
+    unreadChat = 0;
+    notifyListeners();
+  }
+
+  // 在聊天时间线里追加一条文件气泡(发出/收到的文件共用同一形态)。
+  void _appendFileBubble({
+    required String fromIP,
+    required String toIP,
+    required List<String> transferIds,
+    required String fileName,
+    required int fileSize,
+    required bool incoming,
+  }) {
+    if (transferIds.isEmpty) return;
+    if (chatMessages.any((m) => m.isFile && m.transferIds.any(transferIds.contains))) return;
+    chatMessages.add(ChatMessage(
+      id: 'file-${transferIds.first}',
+      fromIP: fromIP,
+      fromName: peerLabel(fromIP),
+      toIP: toIP,
+      text: '',
+      ts: DateTime.now().millisecondsSinceEpoch,
+      isFile: true,
+      transferIds: List.of(transferIds),
+      fileName: fileName,
+      fileSize: fileSize,
+      fileState: incoming ? 'awaiting' : 'active',
+    ));
+    if (incoming && !chatPageActive) unreadChat++;
+  }
+
+  // 把传输进度/结果同步到对应的文件气泡上(群发时多条传输聚合到一条气泡)。
+  void _syncFileBubbles(String transferId, {String? state, int? done, String? path, String? error}) {
+    for (final m in chatMessages) {
+      if (!m.isFile || !m.transferIds.contains(transferId)) continue;
+      if (done != null) {
+        // 群发气泡:累计各条传输的已传字节。
+        var total = 0;
+        for (final id in m.transferIds) {
+          final t = _transferOf(id);
+          total += id == transferId ? done : (t?.done ?? 0);
+        }
+        m.fileDone = total;
+      }
+      if (state != null) m.fileState = state;
+      if (path != null && path.isNotEmpty) m.filePath = path;
+      if (error != null && error.isNotEmpty) m.fileError = error;
+    }
+  }
+
+  // 聊天里发文件(单发):成功后在时间线里出现发送中的文件气泡。
+  Future<String?> sendFileChat(String path, {required String toIP}) async {
+    if (!inRoom) return '尚未进入房间';
+    var size = 0;
+    try {
+      size = await File(path).length();
+    } catch (_) {}
+    try {
+      final ack = await bridge.request({
+        'op': 'send-file',
+        'path': path,
+        'to': toIP,
+      }, timeout: const Duration(seconds: 15));
+      final id = (ack['transfer'] as String?) ?? '';
+      if (id.isEmpty) return '核心没有返回传输编号';
+      _addTransfer(TransferTask(id: id, peer: toIP, name: _baseName(path), size: size, incoming: false));
+      _appendFileBubble(
+        fromIP: selfIp ?? '',
+        toIP: toIP,
+        transferIds: [id],
+        fileName: _baseName(path),
+        fileSize: size,
+        incoming: false,
+      );
+      notifyListeners();
+      return null;
+    } on IpcError catch (e) {
+      return e.message;
+    }
+  }
+
+  // 聊天里发文件(群发):逐个成员各发一份,气泡合并为一条聚合进度。
+  Future<String?> sendFileToAllChat(String path) async {
+    if (!inRoom) return '尚未进入房间';
+    final targets = <String>[];
+    void add(String ip) {
+      if (ip.isNotEmpty && ip != (selfIp ?? '') && !targets.contains(ip)) targets.add(ip);
+    }
+
+    if (room == RoomState.hosting) {
+      for (final m in members) {
+        add((m['ip'] as String?) ?? '');
+      }
+    } else {
+      add(hostAddr);
+      for (final r in roster) {
+        add((r['ip'] as String?) ?? '');
+      }
+    }
+    if (targets.isEmpty) return langs.t('tr.noMember');
+    var size = 0;
+    try {
+      size = await File(path).length();
+    } catch (_) {}
+    final ids = <String>[];
+    String? lastError;
+    for (final ip in targets) {
+      try {
+        final ack = await bridge.request({
+          'op': 'send-file',
+          'path': path,
+          'to': ip,
+        }, timeout: const Duration(seconds: 15));
+        final id = (ack['transfer'] as String?) ?? '';
+        if (id.isEmpty) {
+          lastError = '核心没有返回传输编号';
+          continue;
+        }
+        ids.add(id);
+        _addTransfer(TransferTask(id: id, peer: ip, name: _baseName(path), size: size, incoming: false));
+      } on IpcError catch (e) {
+        lastError = e.message;
+      }
+    }
+    if (ids.isEmpty) return lastError ?? '发送失败';
+    _appendFileBubble(
+      fromIP: selfIp ?? '',
+      toIP: '',
+      transferIds: ids,
+      fileName: _baseName(path),
+      fileSize: size,
+      incoming: false,
+    );
+    notifyListeners();
+    return null;
   }
 
   // ---- 通话 ----
@@ -823,19 +984,29 @@ class AppState extends ChangeNotifier {
     switch (name) {
       case 'file-offer':
         if (_transferOf(id) == null) {
-          _addTransfer(TransferTask(
+          final task = TransferTask(
             id: id,
             peer: (msg['peer'] as String?) ?? '',
             name: (msg['file'] as String?) ?? '',
             size: (msg['size'] as num?)?.toInt() ?? 0,
             incoming: true,
             phase: TransferPhase.offer,
-          ));
+          );
+          _addTransfer(task);
+          _appendFileBubble(
+            fromIP: task.peer,
+            toIP: selfIp ?? '',
+            transferIds: [id],
+            fileName: task.name,
+            fileSize: task.size,
+            incoming: true,
+          );
         }
       case 'file-progress':
         final t = _transferOf(id) ?? _adoptTransfer(id, msg);
         t.done = (msg['done'] as num?)?.toInt() ?? t.done;
         if (t.phase == TransferPhase.offer) t.phase = TransferPhase.active;
+        _syncFileBubbles(id, state: 'active', done: t.done);
       case 'file-done':
         final t = _transferOf(id) ?? _adoptTransfer(id, msg);
         t.done = (msg['done'] as num?)?.toInt() ?? t.size;
@@ -845,6 +1016,13 @@ class AppState extends ChangeNotifier {
         final path = (msg['path'] as String?) ?? '';
         if (path.isNotEmpty) t.path = path;
         t.phase = t.ok ? TransferPhase.done : TransferPhase.failed;
+        _syncFileBubbles(
+          id,
+          state: t.ok ? 'done' : 'failed',
+          done: t.done,
+          path: t.path ?? path,
+          error: t.error ?? '',
+        );
     }
   }
 
@@ -962,6 +1140,7 @@ class AppState extends ChangeNotifier {
       members = [];
       transfers = [];
       chatMessages = [];
+      unreadChat = 0;
       roster = [];
       latencies = {};
       callPhase = 'idle';

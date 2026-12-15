@@ -294,6 +294,10 @@
   "call.timeout": "對方未接聽",
   "call.endedRemote": "對方已掛斷",
   "call.endedLocal": "通話結束",
-  "call.failed": "呼叫失敗"
+  "call.failed": "呼叫失敗",
+  "nav.chat": "聊天",
+  "chat.sendFile": "傳送檔案",
+  "chat.receive": "接收",
+  "chat.fileRejected": "已拒絕"
 
 }

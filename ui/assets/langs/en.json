@@ -294,6 +294,10 @@
   "call.timeout": "No answer",
   "call.endedRemote": "Ended by peer",
   "call.endedLocal": "Call ended",
-  "call.failed": "Call failed"
+  "call.failed": "Call failed",
+  "nav.chat": "Chat",
+  "chat.sendFile": "Send file",
+  "chat.receive": "Receive",
+  "chat.fileRejected": "Rejected"
 
 }

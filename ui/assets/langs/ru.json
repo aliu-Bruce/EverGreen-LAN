@@ -294,6 +294,10 @@
   "call.timeout": "Нет ответа",
   "call.endedRemote": "Завершено собеседником",
   "call.endedLocal": "Разговор завершён",
-  "call.failed": "Вызов не удался"
+  "call.failed": "Вызов не удался",
+  "nav.chat": "Чат",
+  "chat.sendFile": "Отправить файл",
+  "chat.receive": "Получить",
+  "chat.fileRejected": "Отклонено"
 
 }

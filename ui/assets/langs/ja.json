@@ -294,6 +294,10 @@
   "call.timeout": "応答なし",
   "call.endedRemote": "相手が終了しました",
   "call.endedLocal": "通話終了",
-  "call.failed": "発信失敗"
+  "call.failed": "発信失敗",
+  "nav.chat": "チャット",
+  "chat.sendFile": "ファイルを送信",
+  "chat.receive": "受信",
+  "chat.fileRejected": "拒否されました"
 
 }

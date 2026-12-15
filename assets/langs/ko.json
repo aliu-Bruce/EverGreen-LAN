@@ -294,6 +294,10 @@
   "call.timeout": "응답 없음",
   "call.endedRemote": "상대가 종료함",
   "call.endedLocal": "통화 종료",
-  "call.failed": "통화 실패"
+  "call.failed": "통화 실패",
+  "nav.chat": "채팅",
+  "chat.sendFile": "파일 보내기",
+  "chat.receive": "받기",
+  "chat.fileRejected": "거절됨"
 
 }

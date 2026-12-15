@@ -10,7 +10,7 @@ import 'pages/join_page.dart';
 import 'pages/onboarding.dart';
 import 'pages/room_page.dart';
 import 'pages/settings_page.dart';
-import 'pages/transfer_page.dart';
+import 'pages/chat_page.dart';
 import 'theme.dart';
 import 'widgets/eg.dart';
 import 'widgets/fx.dart';
@@ -64,7 +64,7 @@ class EgApp extends StatelessWidget {
   }
 }
 
-enum ShellPage { home, room, transfer, settings, join }
+enum ShellPage { home, room, chat, settings, join }
 
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -244,11 +244,19 @@ class _ShellState extends State<Shell> {
               padding: EdgeInsets.only(top: framed ? EgWindow.titleBarHeight : 0),
               child: Column(
                 children: [
-                  if (topMode) TopBar(page: _page, onGo: (p) => setState(() => _page = p)),
+                  if (topMode)
+                    TopBar(page: _page, onGo: (p) {
+                      if (p == ShellPage.chat) app.clearUnreadChat();
+                      setState(() => _page = p);
+                    }),
                   Expanded(
                     child: Row(
                       children: [
-                        if (!topMode) Rail(page: _page, onGo: (p) => setState(() => _page = p)),
+                        if (!topMode)
+                          Rail(page: _page, onGo: (p) {
+                            if (p == ShellPage.chat) app.clearUnreadChat();
+                            setState(() => _page = p);
+                          }),
                         Expanded(
                           child: SingleChildScrollView(
                             padding: const EdgeInsets.fromLTRB(42, 36, 42, 60),
@@ -430,7 +438,7 @@ class _PageSwitcher extends StatelessWidget {
         ),
       ShellPage.join => JoinPage(key: const ValueKey('join'), goHome: goHome),
       ShellPage.room => RoomPage(key: const ValueKey('room'), goHome: goHome, onCreate: onCreate, onJoin: onJoin),
-      ShellPage.transfer => const TransferPage(),
+      ShellPage.chat => const ChatPage(),
       ShellPage.settings => const SettingsPage(),
     };
     return AnimatedSwitcher(
@@ -477,7 +485,7 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
       AnimationController(vsync: this, duration: const Duration(milliseconds: 360));
   final GlobalKey _anchor = GlobalKey();
   final Map<ShellPage, GlobalKey> _sqs = {
-    for (final p in const [ShellPage.home, ShellPage.room, ShellPage.transfer, ShellPage.settings])
+    for (final p in const [ShellPage.home, ShellPage.room, ShellPage.chat, ShellPage.settings])
       p: GlobalKey(),
   };
   Offset _from = Offset.zero;
@@ -542,12 +550,11 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
     final t = (k) => app.langs.t(k);
     final page = widget.page;
     final onGo = widget.onGo;
-    final incoming = app.transfers.where((t) => t.awaiting).length;
 
     final items = <(ShellPage, IconData, String, String)>[
       (ShellPage.home, Symbols.home_rounded, t('nav.home'), ''),
       (ShellPage.room, Symbols.group_rounded, t('nav.room'), app.inRoom ? '${app.memberCount}/8' : ''),
-      (ShellPage.transfer, Symbols.swap_horiz_rounded, t('nav.transfer'), incoming > 0 ? '$incoming' : ''),
+      (ShellPage.chat, Symbols.chat_bubble_rounded, t('nav.chat'), app.unreadChat > 0 ? '${app.unreadChat}' : ''),
       (ShellPage.settings, Symbols.settings_rounded, t('nav.settings'), ''),
     ];
 
@@ -799,7 +806,7 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
       AnimationController(vsync: this, duration: const Duration(milliseconds: 320));
   final GlobalKey _anchor = GlobalKey();
   final Map<ShellPage, GlobalKey> _tabs = {
-    for (final p in const [ShellPage.home, ShellPage.room, ShellPage.transfer, ShellPage.settings])
+    for (final p in const [ShellPage.home, ShellPage.room, ShellPage.chat, ShellPage.settings])
       p: GlobalKey(),
   };
   double _fromL = 0, _toL = 0, _fromW = 0, _toW = 0;
@@ -866,12 +873,11 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
     final t = (k) => app.langs.t(k);
     final page = widget.page;
     final onGo = widget.onGo;
-    final incoming = app.transfers.where((t) => t.awaiting).length;
 
     final tabs = <(ShellPage, String, String)>[
       (ShellPage.home, t('nav.home'), ''),
       (ShellPage.room, t('nav.room'), app.inRoom ? '${app.memberCount}/8' : ''),
-      (ShellPage.transfer, t('nav.transfer'), incoming > 0 ? '$incoming' : ''),
+      (ShellPage.chat, t('nav.chat'), app.unreadChat > 0 ? '${app.unreadChat}' : ''),
       (ShellPage.settings, t('nav.settings'), ''),
     ];
 
