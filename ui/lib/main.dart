@@ -561,10 +561,7 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
     return Container(
       width: 216,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-      decoration: BoxDecoration(
-        color: c.bg,
-        border: Border(right: BorderSide(color: c.line)),
-      ),
+      // 透明底无边线:背景渐变贯通整窗,侧栏靠留白与药丸指示分区。
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -885,7 +882,7 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
       height: 56,
       padding: const EdgeInsets.symmetric(horizontal: 22),
       decoration: BoxDecoration(
-        color: c.bg,
+        // 透明底:渐变贯通,仅保留底边线分隔导航与内容。
         border: Border(bottom: BorderSide(color: c.line)),
       ),
       child: Row(

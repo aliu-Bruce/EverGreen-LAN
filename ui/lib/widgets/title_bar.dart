@@ -117,8 +117,7 @@ class _EgTitleBarState extends State<EgTitleBar> {
     return Container(
       height: EgWindow.titleBarHeight,
       padding: EdgeInsets.only(top: EgWindow.reservedTopInset),
-      // 整条统一铺页面底色:标题栏与正文连成一面,上方不再出现系统底色。
-      color: c.bg,
+      // 透明底:背景渐变光贯通到窗口上缘,标题栏与正文连成一片。
       child: Row(
         children: [
           // 拖动区:按下即把指针交给窗口管理器,移动全程由系统接管。
