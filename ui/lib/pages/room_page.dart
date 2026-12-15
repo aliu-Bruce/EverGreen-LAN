@@ -180,7 +180,7 @@ class _RoomPageState extends State<RoomPage> {
                       AnimatedRotation(
                         turns: _guideOpen ? 0.25 : 0,
                         duration: const Duration(milliseconds: 180),
-                        child: Icon(Symbols.chevron_right_rounded, size: 18, color: c.acc),
+                        child: Icon(Symbols.chevron_right_rounded, size: 20, color: c.acc, weight: 600),
                       ),
                     ],
                   ),

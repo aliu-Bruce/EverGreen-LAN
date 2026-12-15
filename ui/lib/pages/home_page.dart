@@ -93,7 +93,7 @@ class HomePage extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Symbols.error_rounded, size: 15, color: c.bad, fill: 1),
+                  Icon(Symbols.error_rounded, size: 18, color: c.bad, fill: 1, weight: 600),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -143,7 +143,7 @@ class _DeviceInfo extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 16, color: c.muted, fill: 1, weight: 500),
+        Icon(icon, size: 18, color: c.muted, fill: 1, weight: 600),
         const SizedBox(width: 7),
         Text(text, style: egMono(c, size: 12.5, color: c.text)),
       ],
@@ -181,7 +181,7 @@ class _FoundRoomCard extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(18, 13, 13, 13),
           child: Row(
             children: [
-              EgSeat(icon: Symbols.meeting_room_rounded, size: 44, iconSize: 22, fill: joining ? 1 : 0),
+              EgSeat(icon: Symbols.meeting_room_rounded, size: 44, iconSize: 24, fill: joining ? 1 : 0),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -269,7 +269,7 @@ class _EgCTAState extends State<EgCTA> {
                   EgSeat(
                     icon: widget.icon,
                     size: 48,
-                    iconSize: 24,
+                    iconSize: 26,
                     seatColor: widget.primary ? fg.withValues(alpha: 0.14) : c.accDim,
                     iconColor: fg,
                     fill: 1,

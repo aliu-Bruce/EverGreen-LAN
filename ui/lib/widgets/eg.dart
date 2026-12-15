@@ -346,7 +346,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
                     turns: _open ? 0.5 : 0,
                     duration: const Duration(milliseconds: 180),
                     curve: Curves.easeOutCubic,
-                    child: Icon(Symbols.keyboard_arrow_down_rounded, size: 14, color: c.muted),
+                    child: Icon(Symbols.keyboard_arrow_down_rounded, size: 16, color: c.muted, weight: 600),
                   ),
                 ],
               ),
@@ -619,7 +619,7 @@ class EgCodeBlock extends StatelessWidget {
       ),
       child: Row(
         children: [
-          EgSeat(icon: Symbols.qr_code_2_rounded, size: 48, iconSize: 24, fill: 1),
+          EgSeat(icon: Symbols.qr_code_2_rounded, size: 48, iconSize: 26, fill: 1),
           const SizedBox(width: 18),
           Expanded(
             child: Column(

@@ -202,7 +202,7 @@ class _TitleButtonState extends State<_TitleButton> {
           width: EgTitleBar.buttonsWidth / 3,
           alignment: Alignment.center,
           decoration: BoxDecoration(color: bg),
-          child: Icon(widget.icon, size: 14, color: fg),
+          child: Icon(widget.icon, size: 16, color: fg, weight: 600),
         ),
       ),
     );

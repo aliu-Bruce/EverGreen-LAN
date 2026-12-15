@@ -241,7 +241,7 @@ class _BackLinkState extends State<_BackLink> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Symbols.arrow_back_rounded, size: 16, color: _hover ? c.text : c.muted),
+              Icon(Symbols.arrow_back_rounded, size: 18, color: _hover ? c.text : c.muted, weight: 600),
               const SizedBox(width: 4),
               Text(
                 widget.label,

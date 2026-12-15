@@ -120,8 +120,17 @@ class _TransferPageState extends State<TransferPage> {
             Text(t('tr.title'), style: egDisplay(c, size: 30, letterSpacing: -0.01, height: 1.2)),
             const SizedBox(width: 14),
             Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(t('tr.meta'), style: egText(c, size: 12.5, color: c.muted)),
+              padding: const EdgeInsets.only(top: 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(t('tr.metaHost'), style: egText(c, size: 12.5, color: c.muted)),
+                  const SizedBox(width: 5),
+                  Icon(Symbols.swap_horiz_rounded, size: 18, color: c.acc, fill: 1, weight: 600),
+                  const SizedBox(width: 5),
+                  Text(t('tr.metaRest'), style: egText(c, size: 12.5, color: c.muted)),
+                ],
+              ),
             ),
           ],
         ),
@@ -193,7 +202,7 @@ class _TransferPageState extends State<TransferPage> {
                   padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
                   child: Row(
                     children: [
-                      EgSeat(icon: Symbols.south_west_rounded, size: 36, iconSize: 18, fill: 1),
+                      EgSeat(icon: Symbols.south_west_rounded, size: 36, iconSize: 20, fill: 1),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -249,7 +258,7 @@ class _TransferPageState extends State<TransferPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Symbols.inbox_rounded, size: 16, color: c.faint, fill: 1),
+                    Icon(Symbols.inbox_rounded, size: 19, color: c.faint, fill: 1, weight: 600),
                     const SizedBox(width: 8),
                     Text(t('tr.empty'), style: egText(c, size: 12.5, color: c.faint)),
                   ],
@@ -305,7 +314,7 @@ class _TransferRow extends StatelessWidget {
               EgSeat(
                 icon: task.incoming ? Symbols.south_west_rounded : Symbols.north_east_rounded,
                 size: 36,
-                iconSize: 18,
+                iconSize: 20,
                 seatColor: task.incoming ? c.accDim : c.panel2,
                 iconColor: task.incoming ? c.acc : c.muted,
                 fill: 1,

@@ -1130,7 +1130,7 @@ class _ResetPillState extends State<_ResetPill> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Symbols.restart_alt_rounded, size: 15, color: widget.fg),
+                    Icon(Symbols.restart_alt_rounded, size: 18, color: widget.fg, weight: 600),
                     const SizedBox(width: 6),
                     Text(widget.label, style: egText(c, size: 12, weight: FontWeight.w700, color: widget.fg)),
                   ],
@@ -1192,7 +1192,7 @@ class _PickSwatchButtonState extends State<_PickSwatchButton> {
                 ),
               ],
             ),
-            child: Icon(Symbols.palette_rounded, size: 19, color: ink, fill: 1),
+            child: Icon(Symbols.palette_rounded, size: 22, color: ink, fill: 1, weight: 600),
           ),
         ),
       ),

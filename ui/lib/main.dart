@@ -697,7 +697,7 @@ class _NavItemState extends State<_NavItem> {
                   duration: const Duration(milliseconds: 250),
                   curve: Curves.easeOutCubic,
                   transform: Matrix4.translationValues(_hover && !widget.active ? 2 : 0, 0, 0),
-                  child: Icon(widget.icon, size: 17, color: widget.active ? c.acc : (c.muted), fill: widget.active ? 1 : 0, weight: 500),
+                  child: Icon(widget.icon, size: 20, color: widget.active ? c.acc : (c.muted), fill: widget.active ? 1 : 0, weight: 600),
                 ),
                 const SizedBox(width: 10),
                 Expanded(

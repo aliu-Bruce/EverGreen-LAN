@@ -230,7 +230,7 @@ class EgHeroIcon extends StatelessWidget {
           bottomRight: Radius.circular(size * 0.38),
         ),
       ),
-      child: Icon(icon, size: size * 0.5, color: iconColor ?? c.acc, fill: fill, weight: 500),
+      child: Icon(icon, size: size * 0.56, color: iconColor ?? c.acc, fill: fill, weight: 650),
     );
   }
 }
@@ -253,7 +253,7 @@ class EgSeat extends StatelessWidget {
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(color: seatColor ?? c.accDim, borderRadius: BorderRadius.circular(size * 0.36)),
-      child: Icon(icon, size: iconSize, color: iconColor ?? c.acc, fill: fill, weight: 500),
+      child: Icon(icon, size: iconSize, color: iconColor ?? c.acc, fill: fill, weight: 600),
     );
   }
 }
