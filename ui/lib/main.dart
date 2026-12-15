@@ -681,7 +681,8 @@ class _NavItemState extends State<_NavItem> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
               // M3 Expressive:激活项是 tonal 容器底 + 满填充图标。
-              color: widget.active ? c.accDim : (_hover ? c.panel2 : Colors.transparent),
+              // 静止态用栏底色(不透明)而非透明:与悬停色插值时不会先变暗再变亮。
+              color: widget.active ? c.accDim : (_hover ? c.panel2 : c.bg),
               borderRadius: BorderRadius.circular(999),
             ),
             child: Row(

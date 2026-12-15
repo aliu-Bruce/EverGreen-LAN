@@ -133,7 +133,8 @@ class _SegBtnState extends State<_SegBtn> {
   Widget build(BuildContext context) {
     final c = widget.c;
     final selected = widget.selected;
-    final bg = selected ? c.acc : (_hover ? c.panel : Colors.transparent);
+    // 静止态与分段容器同色(不透明),避免透明插值中途变暗。
+    final bg = selected ? c.acc : (_hover ? c.panel : c.accDim);
     final fg = selected ? c.accInk : (_hover ? c.text : c.muted);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -342,7 +343,7 @@ class _DdlOpt extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? c.accDim : Colors.transparent,
+      color: selected ? c.accDim : c.panel,
       borderRadius: BorderRadius.circular(100),
       child: InkWell(
         onTap: onTap,
@@ -552,7 +553,7 @@ class _RowState extends State<_Row> {
       onExit: (_) => setState(() => _hover = false),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 120),
-        color: _hover ? c.panel2 : Colors.transparent,
+        color: _hover ? c.panel2 : c.panel,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [

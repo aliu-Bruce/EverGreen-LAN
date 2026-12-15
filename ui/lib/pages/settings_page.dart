@@ -1238,7 +1238,8 @@ class _StepBtnState extends State<_StepBtn> {
             duration: const Duration(milliseconds: 160),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: _hover ? c.acc.withValues(alpha: 0.22) : c.accDim,
+              // 悬停加深用不透明混合色:半透明目标与不透明底插值中途会变暗。
+              color: _hover ? Color.lerp(c.accDim, c.acc, 0.25)! : c.accDim,
               borderRadius: BorderRadius.circular(100),
             ),
             child: Text(widget.label, style: egText(c, size: 17, weight: FontWeight.w800, color: c.acc)),
