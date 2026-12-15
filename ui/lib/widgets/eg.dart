@@ -24,7 +24,6 @@ class EgButton extends StatefulWidget {
 }
 
 class _EgButtonState extends State<EgButton> {
-  bool _hover = false;
   bool _down = false;
 
   @override
@@ -43,17 +42,15 @@ class _EgButtonState extends State<EgButton> {
     final radius = enabled && _down && !reduced ? 28.0 : 100.0;
     return Opacity(
       opacity: enabled ? 1 : 0.45,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: AnimatedScale(
-          scale: enabled && _down && !reduced ? 0.955 : 1,
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
+      // 缩放放在命中区外层:形变时命中区同步缩放,指针在边缘也不会进出悬停态。
+      child: AnimatedScale(
+        scale: enabled && _down && !reduced ? 0.955 : 1,
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            transform: Matrix4.translationValues(0, enabled && _hover ? -1.5 : 0, 0),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(radius),
               boxShadow: enabled && widget.kind == EgBtnKind.primary ? c.accShadow : (widget.kind == EgBtnKind.ghost ? c.panelShadow : null),
@@ -152,14 +149,15 @@ class _SegBtnState extends State<_SegBtn> {
     final selected = widget.selected;
     final bg = selected ? c.acc : (_hover ? c.panel : Colors.transparent);
     final fg = selected ? c.accInk : (_hover ? c.text : c.muted);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: AnimatedScale(
-        scale: _down ? 0.94 : 1,
-        duration: const Duration(milliseconds: 150),
-        curve: Curves.easeOutBack,
+    // 缩放放在命中区外层,形变时命中区同步缩放。
+    return AnimatedScale(
+      scale: _down ? 0.94 : 1,
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOutBack,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,

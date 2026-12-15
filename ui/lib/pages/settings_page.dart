@@ -36,12 +36,13 @@ class _RainbowChipState extends State<_RainbowChip> {
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: AnimatedScale(
-        scale: _pressed ? 0.86 : (widget.selected ? 1.12 : 1.0),
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutBack,
+    // 缩放放在命中区外层,形变时命中区同步缩放。
+    return AnimatedScale(
+      scale: _pressed ? 0.86 : (widget.selected ? 1.12 : 1.0),
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutBack,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
         child: InkWell(
           borderRadius: BorderRadius.circular(30),
           onTap: widget.onTap,
@@ -1102,14 +1103,15 @@ class _ResetPillState extends State<_ResetPill> {
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: AnimatedScale(
-        scale: _down ? 0.94 : (_hover ? 1.04 : 1),
-        duration: const Duration(milliseconds: 170),
-        curve: Curves.easeOutBack,
+    // 缩放放在命中区外层,形变时命中区同步缩放。
+    return AnimatedScale(
+      scale: _down ? 0.94 : (_hover ? 1.04 : 1),
+      duration: const Duration(milliseconds: 170),
+      curve: Curves.easeOutBack,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           decoration: BoxDecoration(
@@ -1162,19 +1164,20 @@ class _PickSwatchButtonState extends State<_PickSwatchButton> {
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
     final ink = widget.seed.computeLuminance() > 0.62 ? Colors.black87 : Colors.white;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTapDown: (_) => setState(() => _down = true),
-        onTapUp: (_) => setState(() => _down = false),
-        onTapCancel: () => setState(() => _down = false),
-        onTap: widget.onTap,
-        child: AnimatedScale(
-          scale: _down ? 0.9 : (_hover ? 1.07 : 1),
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutBack,
+    // 缩放放在命中区外层,形变时命中区同步缩放。
+    return AnimatedScale(
+      scale: _down ? 0.9 : (_hover ? 1.07 : 1),
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutBack,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTapDown: (_) => setState(() => _down = true),
+          onTapUp: (_) => setState(() => _down = false),
+          onTapCancel: () => setState(() => _down = false),
+          onTap: widget.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 260),
             curve: Curves.easeOutCubic,
@@ -1217,19 +1220,20 @@ class _StepBtnState extends State<_StepBtn> {
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTapDown: (_) => setState(() => _down = true),
-        onTapUp: (_) => setState(() => _down = false),
-        onTapCancel: () => setState(() => _down = false),
-        onTap: widget.onTap,
-        child: AnimatedScale(
-          scale: _down ? 0.86 : (_hover ? 1.06 : 1),
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutBack,
+    // 缩放放在命中区外层,形变时命中区同步缩放。
+    return AnimatedScale(
+      scale: _down ? 0.86 : (_hover ? 1.06 : 1),
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutBack,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTapDown: (_) => setState(() => _down = true),
+          onTapUp: (_) => setState(() => _down = false),
+          onTapCancel: () => setState(() => _down = false),
+          onTap: widget.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

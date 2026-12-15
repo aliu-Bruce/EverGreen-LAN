@@ -231,21 +231,17 @@ class EgCTA extends StatefulWidget {
 }
 
 class _EgCTAState extends State<EgCTA> {
-  bool _hover = false;
-
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
     final bg = widget.primary ? c.acc : c.panel;
     final fg = widget.primary ? c.accInk : c.text;
     final border = widget.primary ? c.acc : c.line2;
+    // 悬停只给状态层反馈,不做位移:位移会让表面从指针下移走,边缘处反复闪。
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        transform: Matrix4.translationValues(0, _hover ? -2 : 0, 0),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(28),
           boxShadow: widget.primary ? c.accShadow : c.panelShadow,
