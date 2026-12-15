@@ -24,8 +24,6 @@ class EgButton extends StatefulWidget {
 }
 
 class _EgButtonState extends State<EgButton> {
-  bool _down = false;
-
   @override
   Widget build(BuildContext context) {
     final eg = Eg.of(context);
@@ -37,47 +35,37 @@ class _EgButtonState extends State<EgButton> {
       EgBtnKind.danger => (Colors.transparent, c.bad, c.line2),
     };
     final pad = widget.small ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6) : const EdgeInsets.symmetric(horizontal: 20, vertical: 9);
-    // M3 Expressive:按钮静止时是药丸,按下时圆角收紧成大圆角矩形,松开弹回。
-    final reduced = MediaQuery.disableAnimationsOf(context);
-    final radius = enabled && _down && !reduced ? 28.0 : 100.0;
+    // 表面与形变恒定:按压只给状态层,不做缩放/圆角动画,避免真机合成层闪黑闪白。
+    const radius = 100.0;
     return Opacity(
       opacity: enabled ? 1 : 0.45,
-      // 缩放放在命中区外层:形变时命中区同步缩放,指针在边缘也不会进出悬停态。
-      child: AnimatedScale(
-        scale: enabled && _down && !reduced ? 0.955 : 1,
-        duration: const Duration(milliseconds: 140),
-        curve: Curves.easeOutCubic,
-        child: MouseRegion(
-          cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            decoration: BoxDecoration(
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            boxShadow: enabled && widget.kind == EgBtnKind.primary ? c.accShadow : (widget.kind == EgBtnKind.ghost ? c.panelShadow : null),
+          ),
+          child: Material(
+            color: bg,
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(radius),
-              boxShadow: enabled && widget.kind == EgBtnKind.primary ? c.accShadow : (widget.kind == EgBtnKind.ghost ? c.panelShadow : null),
+              side: BorderSide(color: border),
             ),
-            child: Material(
-              color: bg,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(radius),
-                side: BorderSide(color: border),
-              ),
-              child: InkWell(
-                onTap: widget.onPressed,
-                borderRadius: BorderRadius.circular(radius),
-                onTapDown: enabled ? (_) => setState(() => _down = true) : null,
-                onTapUp: enabled ? (_) => setState(() => _down = false) : null,
-                onTapCancel: enabled ? () => setState(() => _down = false) : null,
-                overlayColor: WidgetStateProperty.resolveWith((states) {
-                  if (states.contains(WidgetState.pressed)) return fg.withValues(alpha: 0.12);
-                  if (states.contains(WidgetState.hovered)) return fg.withValues(alpha: 0.08);
-                  return Colors.transparent;
-                }),
-                child: Padding(
-                  padding: pad,
-                  child: Text(
-                    widget.label,
-                    style: egText(c, size: widget.small ? 12 : 13.5, color: fg, weight: FontWeight.w700, height: 1.3),
-                  ),
+            child: InkWell(
+              onTap: widget.onPressed,
+              borderRadius: BorderRadius.circular(radius),
+              overlayColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.pressed)) return fg.withValues(alpha: 0.12);
+                if (states.contains(WidgetState.hovered)) return fg.withValues(alpha: 0.08);
+                return Colors.transparent;
+              }),
+              child: Padding(
+                padding: pad,
+                child: Text(
+                  widget.label,
+                  style: egText(c, size: widget.small ? 12 : 13.5, color: fg, weight: FontWeight.w700, height: 1.3),
                 ),
               ),
             ),
@@ -87,7 +75,6 @@ class _EgButtonState extends State<EgButton> {
     );
   }
 }
-
 // ---- 分段控件 ----
 
 class EgSeg<T> extends StatefulWidget {
@@ -141,7 +128,6 @@ class _SegBtn extends StatefulWidget {
 
 class _SegBtnState extends State<_SegBtn> {
   bool _hover = false;
-  bool _down = false;
 
   @override
   Widget build(BuildContext context) {
@@ -149,38 +135,29 @@ class _SegBtnState extends State<_SegBtn> {
     final selected = widget.selected;
     final bg = selected ? c.acc : (_hover ? c.panel : Colors.transparent);
     final fg = selected ? c.accInk : (_hover ? c.text : c.muted);
-    // 缩放放在命中区外层,形变时命中区同步缩放。
-    return AnimatedScale(
-      scale: _down ? 0.94 : 1,
-      duration: const Duration(milliseconds: 150),
-      curve: Curves.easeOutBack,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(100)),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: widget.onTap,
-              borderRadius: BorderRadius.circular(100),
-              onTapDown: (_) => setState(() => _down = true),
-              onTapUp: (_) => setState(() => _down = false),
-              onTapCancel: () => setState(() => _down = false),
-              overlayColor: WidgetStateProperty.resolveWith(
-                (states) => (selected ? c.accInk : c.text).withValues(alpha: states.contains(WidgetState.pressed) ? 0.12 : states.contains(WidgetState.hovered) ? 0.08 : 0),
-              ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: selected ? 15 : 16, vertical: 6),
-                child: AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  style: egText(c, size: 12, weight: selected ? FontWeight.w700 : FontWeight.w600, color: fg, height: 1.4),
-                  child: Text(widget.label),
-                ),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(100)),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onTap,
+            borderRadius: BorderRadius.circular(100),
+            overlayColor: WidgetStateProperty.resolveWith(
+              (states) => (selected ? c.accInk : c.text).withValues(alpha: states.contains(WidgetState.pressed) ? 0.12 : states.contains(WidgetState.hovered) ? 0.08 : 0),
+            ),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: selected ? 15 : 16, vertical: 6),
+              child: AnimatedDefaultTextStyle(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                style: egText(c, size: 12, weight: selected ? FontWeight.w700 : FontWeight.w600, color: fg, height: 1.4),
+                child: Text(widget.label),
               ),
             ),
           ),
@@ -189,7 +166,6 @@ class _SegBtnState extends State<_SegBtn> {
     );
   }
 }
-
 // ---- 自定义下拉 ----
 
 class EgDropdown<T> extends StatefulWidget {
