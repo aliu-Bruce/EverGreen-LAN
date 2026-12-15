@@ -1,4 +1,4 @@
-// 首次启动引导:三步覆盖层,像素树开场,权限边界讲清楚。
+// 首次启动引导:三步覆盖层,图标开场,权限边界讲清楚。
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +7,7 @@ import '../core/app_state.dart';
 import '../theme.dart';
 import '../widgets/eg.dart';
 import '../widgets/fx.dart';
+import '../widgets/symbols.dart';
 
 class Onboarding extends StatefulWidget {
   const Onboarding({super.key});
@@ -32,7 +33,7 @@ class _OnboardingState extends State<Onboarding> {
         decoration: BoxDecoration(
           color: c.panel,
           border: Border.all(color: c.line2),
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(32),
           boxShadow: c.bigShadow,
         ),
         child: Column(
@@ -97,7 +98,7 @@ class _OnboardingState extends State<Onboarding> {
         return Column(
           key: key,
           children: [
-            PixelArt(rects: egTreeArt(c), cols: 16, rows: 12, scale: 8.75),
+            EgHeroIcon(icon: Symbols.forest_rounded, size: 112),
             const SizedBox(height: 18),
             Text(app.langs.t('ob.w1'), style: egDisplay(c, size: 24, letterSpacing: -0.01), textAlign: TextAlign.center),
             const SizedBox(height: 10),
@@ -120,7 +121,7 @@ class _OnboardingState extends State<Onboarding> {
               decoration: BoxDecoration(
                 color: c.panel2,
                 border: Border.all(color: c.line),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(24),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -148,7 +149,8 @@ class _OnboardingState extends State<Onboarding> {
         return Column(
           key: key,
           children: [
-            const SizedBox(height: 60),
+            EgHeroIcon(icon: Symbols.check_circle_rounded, size: 96),
+            const SizedBox(height: 20),
             Text(app.langs.t('ob.r1'), style: egDisplay(c, size: 24, letterSpacing: -0.01)),
             const SizedBox(height: 10),
             Text(app.langs.t('ob.r2'), textAlign: TextAlign.center, style: egText(c, size: 13.5, color: c.muted, height: 1.6)),

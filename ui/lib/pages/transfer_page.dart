@@ -7,6 +7,7 @@ import '../core/ipc.dart';
 import '../theme.dart';
 import '../widgets/eg.dart';
 import '../widgets/fx.dart';
+import '../widgets/symbols.dart';
 
 class TransferPage extends StatefulWidget {
   const TransferPage({super.key});
@@ -128,25 +129,10 @@ class _TransferPageState extends State<TransferPage> {
         if (!app.inRoom)
           Padding(
             padding: const EdgeInsets.only(top: 22),
-            child: DashedBorder(
-              color: c.line2,
-              radius: 18,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 44),
-                child: Column(
-                  children: [
-                    PixelArt(rects: egChainArt(c), cols: 14, rows: 10, scale: 7),
-                    const SizedBox(height: 14),
-                    Text(t('tr.notInRoom'), style: egDisplay(c, size: 16)),
-                    const SizedBox(height: 8),
-                    Text(
-                      t('tr.notInRoomSub'),
-                      textAlign: TextAlign.center,
-                      style: egText(c, size: 12.5, color: c.faint, height: 1.6),
-                    ),
-                  ],
-                ),
-              ),
+            child: EgEmptyHero(
+              icon: Symbols.link_off_rounded,
+              title: t('tr.notInRoom'),
+              body: t('tr.notInRoomSub'),
             ),
           )
         else ...[
@@ -207,8 +193,8 @@ class _TransferPageState extends State<TransferPage> {
                   padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
                   child: Row(
                     children: [
-                      Icon(Icons.south_west, size: 15, color: c.acc),
-                      const SizedBox(width: 10),
+                      EgSeat(icon: Symbols.south_west_rounded, size: 36, iconSize: 18, fill: 1),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -263,7 +249,7 @@ class _TransferPageState extends State<TransferPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.inbox_outlined, size: 16, color: c.faint),
+                    Icon(Symbols.inbox_rounded, size: 16, color: c.faint, fill: 1),
                     const SizedBox(width: 8),
                     Text(t('tr.empty'), style: egText(c, size: 12.5, color: c.faint)),
                   ],
@@ -277,13 +263,13 @@ class _TransferPageState extends State<TransferPage> {
     );
   }
 
-  // 面板内多行,行间一条细线。
+  // 面板内多行:行间留 2px 呼吸,不用分隔线(M3 Expressive 分组列表)。
   Widget _rows(EgColors c, List<Widget> rows) {
     return EgPanel(
       child: Column(
         children: [
           for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0) Container(height: 1, color: c.line),
+            if (i > 0) const SizedBox(height: 2),
             rows[i],
           ],
         ],
@@ -316,8 +302,15 @@ class _TransferRow extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(task.incoming ? Icons.south_west : Icons.north_east, size: 15, color: task.incoming ? c.acc : c.muted),
-              const SizedBox(width: 10),
+              EgSeat(
+                icon: task.incoming ? Symbols.south_west_rounded : Symbols.north_east_rounded,
+                size: 36,
+                iconSize: 18,
+                seatColor: task.incoming ? c.accDim : c.panel2,
+                iconColor: task.incoming ? c.acc : c.muted,
+                fill: 1,
+              ),
+              const SizedBox(width: 12),
               Expanded(
                 child: Text(task.name, style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis),
               ),
@@ -345,10 +338,11 @@ class _TransferRow extends StatelessWidget {
           ),
           if (running) ...[
             const SizedBox(height: 8),
+            // M3 Expressive 进度:粗圆角轨道。
             ClipRRect(
-              borderRadius: BorderRadius.circular(2),
+              borderRadius: BorderRadius.circular(99),
               child: SizedBox(
-                height: 3,
+                height: 8,
                 child: Stack(
                   children: [
                     Positioned.fill(child: ColoredBox(color: c.line)),

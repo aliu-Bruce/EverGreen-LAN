@@ -269,4 +269,9 @@
   "lic.bsd3": "BSD-3-Clause",
   "lic.mit": "MIT",
   "lic.wintunLicense": "Лицензия WireGuard"
+,
+  "lic.symbols": "Иконки Material Symbols Rounded",
+  "lic.symbolsHint": "Шрифт иконок (только Rounded)",
+  "lic.apache2": "Apache-2.0"
+
 }

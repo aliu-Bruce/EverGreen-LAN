@@ -14,6 +14,7 @@ import 'pages/transfer_page.dart';
 import 'theme.dart';
 import 'widgets/eg.dart';
 import 'widgets/fx.dart';
+import 'widgets/symbols.dart';
 import 'widgets/title_bar.dart';
 
 Future<void> main() async {
@@ -490,10 +491,10 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
     final incoming = app.transfers.where((t) => t.awaiting).length;
 
     final items = <(ShellPage, IconData, String, String)>[
-      (ShellPage.home, Icons.home_outlined, t('nav.home'), ''),
-      (ShellPage.room, Icons.group_outlined, t('nav.room'), app.inRoom ? '${app.memberCount}/8' : ''),
-      (ShellPage.transfer, Icons.swap_horiz, t('nav.transfer'), incoming > 0 ? '$incoming' : ''),
-      (ShellPage.settings, Icons.settings_outlined, t('nav.settings'), ''),
+      (ShellPage.home, Symbols.home_rounded, t('nav.home'), ''),
+      (ShellPage.room, Symbols.group_rounded, t('nav.room'), app.inRoom ? '${app.memberCount}/8' : ''),
+      (ShellPage.transfer, Symbols.swap_horiz_rounded, t('nav.transfer'), incoming > 0 ? '$incoming' : ''),
+      (ShellPage.settings, Symbols.settings_rounded, t('nav.settings'), ''),
     ];
 
     return Container(
@@ -679,7 +680,8 @@ class _NavItemState extends State<_NavItem> {
             duration: const Duration(milliseconds: 160),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-              color: (widget.active || _hover) ? c.panel2 : Colors.transparent,
+              // M3 Expressive:激活项是 tonal 容器底 + 满填充图标。
+              color: widget.active ? c.accDim : (_hover ? c.panel2 : Colors.transparent),
               borderRadius: BorderRadius.circular(999),
             ),
             child: Row(
@@ -695,7 +697,7 @@ class _NavItemState extends State<_NavItem> {
                   duration: const Duration(milliseconds: 250),
                   curve: Curves.easeOutCubic,
                   transform: Matrix4.translationValues(_hover && !widget.active ? 2 : 0, 0, 0),
-                  child: Icon(widget.icon, size: 17, color: widget.active ? c.acc : (c.muted)),
+                  child: Icon(widget.icon, size: 17, color: widget.active ? c.acc : (c.muted), fill: widget.active ? 1 : 0, weight: 500),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -953,7 +955,7 @@ class _TabState extends State<_Tab> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(widget.label, style: egText(c, size: 13.5, color: widget.active || _hover ? c.text : c.muted)),
+              Text(widget.label, style: egText(c, size: 13.5, color: widget.active ? c.acc : (_hover ? c.text : c.muted), weight: widget.active ? FontWeight.w600 : FontWeight.w400)),
               if (widget.cnt.isNotEmpty) ...[
                 const SizedBox(width: 7),
                 Text(widget.cnt, style: egMono(c, size: 11, color: c.faint)),

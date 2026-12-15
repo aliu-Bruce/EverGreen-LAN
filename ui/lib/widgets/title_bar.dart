@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import 'symbols.dart';
 
 /// 窗口原生操作入口。方法名在三个 runner 中保持一致,缺实现时静默降级。
 class EgWindow {
@@ -153,12 +154,12 @@ class _EgTitleBarState extends State<EgTitleBar> {
             width: EgTitleBar.buttonsWidth,
             child: Row(
               children: [
-                _TitleButton(icon: Icons.remove, onPress: EgWindow.minimize),
+                _TitleButton(icon: Symbols.remove_rounded, onPress: EgWindow.minimize),
                 _TitleButton(
-                  icon: _maximized ? Icons.filter_none : Icons.crop_square,
+                  icon: _maximized ? Symbols.filter_none_rounded : Symbols.crop_square_rounded,
                   onPress: EgWindow.maximizeToggle,
                 ),
-                _TitleButton(icon: Icons.close, danger: true, onPress: EgWindow.close),
+                _TitleButton(icon: Symbols.close_rounded, danger: true, onPress: EgWindow.close),
               ],
             ),
           ),

@@ -11,6 +11,7 @@ import '../core/qr.dart';
 import '../theme.dart';
 import '../widgets/eg.dart';
 import '../widgets/fx.dart';
+import '../widgets/symbols.dart';
 
 class JoinPage extends StatefulWidget {
   final VoidCallback goHome;
@@ -237,9 +238,16 @@ class _BackLinkState extends State<_BackLink> {
           offset: _hover ? const Offset(-0.06, 0) : Offset.zero,
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
-          child: Text(
-            widget.label,
-            style: egText(c, size: 13, color: _hover ? c.text : c.muted, height: 1.6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Symbols.arrow_back_rounded, size: 16, color: _hover ? c.text : c.muted),
+              const SizedBox(width: 4),
+              Text(
+                widget.label,
+                style: egText(c, size: 13, color: _hover ? c.text : c.muted, height: 1.6),
+              ),
+            ],
           ),
         ),
       ),
@@ -286,11 +294,11 @@ class _CodeSeg extends StatelessWidget {
           filled: true,
           fillColor: c.panel,
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(20),
             borderSide: BorderSide(color: c.line2),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(20),
             borderSide: BorderSide(color: c.acc, width: 1),
           ),
         ),

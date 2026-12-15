@@ -1,4 +1,4 @@
-// 动效与小部件:克制的入场编排、真实数据用的等宽件、品牌像素语言。
+// 动效与小部件:克制的入场编排、真实数据用的等宽件、图标徽章。
 // 原则:一切出现即淡入并上浮,次序即层级;系统开启"减少动态效果"时全部瞬时。
 import 'dart:math';
 
@@ -142,9 +142,9 @@ class _HopSpinnerState extends State<HopSpinner> with SingleTickerProviderStateM
                 margin: const EdgeInsets.only(right: 4),
                 width: 9,
                 height: 9,
-                color: widget.c.acc,
                 transform: Matrix4.translationValues(0, -hop * size, 0),
                 alignment: Alignment.center,
+                decoration: BoxDecoration(color: widget.c.acc, shape: BoxShape.circle),
               );
             },
           ),
@@ -204,93 +204,89 @@ class _PulsingState extends State<_Pulsing> with SingleTickerProviderStateMixin 
   }
 }
 
-// 像素画:品牌像素语言(引导页树、传输页链环),shape-rendering 由整数栅格保证。
-class PixelArt extends StatelessWidget {
-  final List<PixelRect> rects;
-  final int cols; // 栅格列数
-  final int rows;
-  final double scale;
-  const PixelArt({super.key, required this.rects, required this.cols, required this.rows, this.scale = 10});
+// 图标徽章:M3 Expressive 的大图标座。形状是不对称圆角的"鹅卵石",
+// 同一类东西始终用同一种座形;填充由 FILL 轴控制,选中态满填充。
+class EgHeroIcon extends StatelessWidget {
+  final IconData icon;
+  final double size;
+  final Color? seatColor;
+  final Color? iconColor;
+  final double fill;
+  const EgHeroIcon({super.key, required this.icon, this.size = 96, this.seatColor, this.iconColor, this.fill = 1});
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size(cols * scale + 0.0, rows * scale + 0.0),
-      painter: _PixelPainter(rects, cols, rows, scale),
+    final c = Eg.of(context).c;
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: seatColor ?? c.accDim,
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(size * 0.38),
+          topRight: Radius.circular(size * 0.16),
+          bottomLeft: Radius.circular(size * 0.16),
+          bottomRight: Radius.circular(size * 0.38),
+        ),
+      ),
+      child: Icon(icon, size: size * 0.5, color: iconColor ?? c.acc, fill: fill, weight: 500),
     );
   }
 }
 
-class PixelRect {
-  final int x, y, w, h;
-  final Color color;
-  const PixelRect(this.x, this.y, this.w, this.h, this.color);
-}
-
-class _PixelPainter extends CustomPainter {
-  final List<PixelRect> rects;
-  final int cols, rows;
-  final double scale;
-  _PixelPainter(this.rects, this.cols, this.rows, this.scale);
+// 小图标座:行首与卡片头共用。圆角方座 + tonal 底色,不用边线分隔。
+class EgSeat extends StatelessWidget {
+  final IconData icon;
+  final double size;
+  final double iconSize;
+  final Color? seatColor;
+  final Color? iconColor;
+  final double fill;
+  const EgSeat({super.key, required this.icon, this.size = 40, this.iconSize = 20, this.seatColor, this.iconColor, this.fill = 0});
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint();
-    for (final r in rects) {
-      paint.color = r.color;
-      canvas.drawRect(
-        Rect.fromLTWH(r.x * scale, r.y * scale, r.w * scale, r.h * scale),
-        paint,
-      );
-    }
+  Widget build(BuildContext context) {
+    final c = Eg.of(context).c;
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: seatColor ?? c.accDim, borderRadius: BorderRadius.circular(size * 0.36)),
+      child: Icon(icon, size: iconSize, color: iconColor ?? c.acc, fill: fill, weight: 500),
+    );
   }
+}
+
+// 空态英雄卡:大图标座 + 标题 + 说明 + 可选出口。靠 tonal 底色分区,不用虚线边。
+class EgEmptyHero extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String body;
+  final Widget? footer;
+  const EgEmptyHero({super.key, required this.icon, required this.title, required this.body, this.footer});
 
   @override
-  bool shouldRepaint(_PixelPainter oldDelegate) => oldDelegate.rects != rects;
-}
-
-// 引导页像素树(16x12),与原型同一份栅格数据。
-List<PixelRect> egTreeArt(EgColors c) {
-  const g1 = Color(0xFF7BEBA6);
-  const g2 = Color(0xFF4CC57F);
-  const g3 = Color(0xFF2E8A57);
-  const g4 = Color(0xFF3AA868);
-  const hl = Color(0xFFA9F2C2);
-  const trunk1 = Color(0xFF8B5E46);
-  const trunk2 = Color(0xFF6E4636);
-  return const [
-    PixelRect(7, 0, 2, 1, g1),
-    PixelRect(6, 1, 4, 1, g2),
-    PixelRect(5, 2, 6, 1, g2),
-    PixelRect(6, 3, 4, 1, g3),
-    PixelRect(4, 4, 8, 1, g2),
-    PixelRect(3, 5, 10, 1, g4),
-    PixelRect(4, 6, 8, 1, g3),
-    PixelRect(2, 7, 12, 1, g2),
-    PixelRect(1, 8, 14, 1, g4),
-    PixelRect(2, 9, 12, 1, g3),
-    PixelRect(7, 10, 2, 2, trunk1),
-    PixelRect(8, 10, 1, 2, trunk2),
-    PixelRect(7, 1, 1, 1, hl),
-    PixelRect(5, 4, 1, 1, hl),
-    PixelRect(3, 7, 1, 1, hl),
-  ];
-}
-
-// 传输页像素链环(14x10)。
-List<PixelRect> egChainArt(EgColors c) {
-  const a = Color(0xFF4CC57F);
-  const b = Color(0xFFA9F2C2);
-  return const [
-    PixelRect(1, 0, 6, 1, a),
-    PixelRect(0, 1, 1, 3, a),
-    PixelRect(7, 1, 1, 3, a),
-    PixelRect(1, 4, 6, 1, a),
-    PixelRect(5, 4, 6, 1, b),
-    PixelRect(4, 5, 1, 3, b),
-    PixelRect(11, 5, 1, 3, b),
-    PixelRect(5, 8, 6, 1, b),
-  ];
+  Widget build(BuildContext context) {
+    final c = Eg.of(context).c;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 44),
+      decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(32)),
+      child: Column(
+        children: [
+          EgHeroIcon(icon: icon),
+          const SizedBox(height: 20),
+          Text(title, style: egDisplay(c, size: 18)),
+          const SizedBox(height: 8),
+          Text(body, textAlign: TextAlign.center, style: egText(c, size: 12.5, color: c.muted, height: 1.6)),
+          if (footer != null) ...[
+            const SizedBox(height: 20),
+            footer!,
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 // 房间码不完整就点连接:输入区左右抖动一次。
@@ -322,77 +318,7 @@ class ShakeController {
   }
 }
 
-// 虚线边框:原型 drop 区的 dashed 边。
-class DashedBorder extends StatelessWidget {
-  final Widget child;
-  final Color color;
-  final double radius;
-  const DashedBorder({super.key, required this.child, required this.color, this.radius = 18});
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _DashPainter(color, radius),
-      child: Padding(padding: const EdgeInsets.all(1.5), child: ClipRRect(borderRadius: BorderRadius.circular(radius), child: child)),
-    );
-  }
-}
-
-class _DashPainter extends CustomPainter {
-  final Color color;
-  final double radius;
-  _DashPainter(this.color, this.radius);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
-    final path = Path()..addRRect(rrect);
-    // 手绘虚线:等分路径成段。
-    final dash = Path();
-    for (final metric in path.computeMetrics()) {
-      const seg = 6.0;
-      var d = 0.0;
-      while (d < metric.length) {
-        dash.addPath(metric.extractPath(d, (d + seg).clamp(0, metric.length)), Offset.zero);
-        d += seg * 2;
-      }
-    }
-    canvas.drawPath(dash, paint);
-  }
-
-  @override
-  bool shouldRepaint(_DashPainter oldDelegate) => color != oldDelegate.color;
-}
-
-// 把一份栅格整体平移:组合精灵时复用同一份数据。
-List<PixelRect> _shiftArt(List<PixelRect> rects, int dx, int dy) =>
-    [for (final r in rects) PixelRect(r.x + dx, r.y + dy, r.w, r.h, r.color)];
-
-// 房间空态温室(20x15):棚架里种着一棵树——房间即温室,绿是恒常的。
-// 棚架薄荷绿与树的提亮像素同源,内部透明以适配浅色与深色两套主题。
-List<PixelRect> egRoomArt(EgColors c) {
-  const frame = Color(0xFFA9F2C2);
-  const ground = Color(0xFF2E8A57);
-  return [
-    const PixelRect(9, 0, 2, 1, frame),
-    const PixelRect(8, 1, 1, 1, frame), const PixelRect(11, 1, 1, 1, frame),
-    const PixelRect(7, 2, 1, 1, frame), const PixelRect(12, 2, 1, 1, frame),
-    const PixelRect(6, 3, 1, 1, frame), const PixelRect(13, 3, 1, 1, frame),
-    const PixelRect(5, 4, 1, 1, frame), const PixelRect(14, 4, 1, 1, frame),
-    const PixelRect(4, 5, 1, 1, frame), const PixelRect(15, 5, 1, 1, frame),
-    const PixelRect(3, 6, 1, 1, frame), const PixelRect(16, 6, 1, 1, frame),
-    const PixelRect(2, 7, 1, 1, frame), const PixelRect(17, 7, 1, 1, frame),
-    const PixelRect(1, 8, 1, 1, frame), const PixelRect(18, 8, 1, 1, frame),
-    const PixelRect(0, 9, 1, 1, frame), const PixelRect(19, 9, 1, 1, frame),
-    const PixelRect(0, 10, 1, 4, frame), const PixelRect(19, 10, 1, 4, frame),
-    const PixelRect(0, 14, 20, 1, ground),
-    ..._shiftArt(egTreeArt(c), 2, 2),
-  ];
-}
+// 终端揭晓:文本出现或变化时,字符先在乱码里滚动,再自左向右落定。
 
 // 终端揭晓:文本出现或变化时,字符先在乱码里滚动,再自左向右落定。
 // 侧栏状态行等等宽文本专用;「减少动态效果」时直接显示最终文本。

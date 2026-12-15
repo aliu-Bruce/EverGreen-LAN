@@ -5,6 +5,7 @@ import '../core/app_state.dart';
 import '../theme.dart';
 import '../widgets/eg.dart';
 import '../widgets/fx.dart';
+import '../widgets/symbols.dart';
 
 class HomePage extends StatelessWidget {
   final void Function(EgPageTarget target) go;
@@ -18,24 +19,24 @@ class HomePage extends StatelessWidget {
 
     return StaggerIn(
       children: [
-        // 本机信息条
+        // 本机信息条:M3 Expressive 以 tonal 面板分区,不用底边线。
         Container(
-          padding: const EdgeInsets.fromLTRB(2, 4, 2, 18),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           margin: const EdgeInsets.only(bottom: 28),
-          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.line))),
+          decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(24)),
           child: Row(
             children: [
               Text(app.langs.t('home.device'), style: egText(c, size: 13, weight: FontWeight.w600)),
-              const SizedBox(width: 22),
-              Text(app.prefs.name, style: egMono(c, size: 12.5, color: c.text)),
+              const SizedBox(width: 18),
+              _DeviceInfo(icon: Symbols.person_rounded, text: app.prefs.name),
               if (inRoom) ...[
-                const SizedBox(width: 22),
-                Text(app.selfIp ?? '—', style: egMono(c, size: 12.5, color: c.muted)),
+                const SizedBox(width: 20),
+                _DeviceInfo(icon: Symbols.lan_rounded, text: app.selfIp ?? '—'),
               ],
-              const SizedBox(width: 22),
-              Text('MTU ${app.prefs.mtu}', style: egMono(c, size: 12.5, color: c.muted)),
-              const SizedBox(width: 22),
-              Text('UDP ${app.prefs.port}', style: egMono(c, size: 12.5, color: c.muted)),
+              const SizedBox(width: 20),
+              _DeviceInfo(icon: Symbols.tune_rounded, text: 'MTU ${app.prefs.mtu}'),
+              const SizedBox(width: 20),
+              _DeviceInfo(icon: Symbols.bolt_rounded, text: 'UDP ${app.prefs.port}'),
               const Spacer(),
               EgButton(
                 label: app.langs.t('home.rename'),
@@ -56,6 +57,7 @@ class HomePage extends StatelessWidget {
               Expanded(
                 flex: 17,
                 child: EgCTA(
+                  icon: Symbols.meeting_room_rounded,
                   title: app.langs.t('home.create'),
                   sub: app.langs.t('home.createSub'),
                   primary: true,
@@ -66,6 +68,7 @@ class HomePage extends StatelessWidget {
               Expanded(
                 flex: 10,
                 child: EgCTA(
+                  icon: Symbols.group_add_rounded,
                   title: app.langs.t('home.join'),
                   sub: app.langs.t('home.joinSub'),
                   onTap: () => go(EgPageTarget.join),
@@ -85,11 +88,20 @@ class HomePage extends StatelessWidget {
               decoration: BoxDecoration(
                 color: c.badDim,
                 border: Border.all(color: c.bad),
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(16),
               ),
-              child: Text(
-                app.discoverError!,
-                style: egMono(c, size: 11.5, color: c.bad, height: 1.5),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Symbols.error_rounded, size: 15, color: c.bad, fill: 1),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      app.discoverError!,
+                      style: egMono(c, size: 11.5, color: c.bad, height: 1.5),
+                    ),
+                  ),
+                ],
               ),
             ),
           if (app.discovered.isEmpty)
@@ -114,6 +126,26 @@ class HomePage extends StatelessWidget {
                 ),
               ),
         ],
+      ],
+    );
+  }
+}
+
+// 本机信息条的一项:小图标 + 等宽值。
+class _DeviceInfo extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  const _DeviceInfo({required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Eg.of(context).c;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16, color: c.muted, fill: 1, weight: 500),
+        const SizedBox(width: 7),
+        Text(text, style: egMono(c, size: 12.5, color: c.text)),
       ],
     );
   }
@@ -149,17 +181,7 @@ class _FoundRoomCard extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(18, 13, 13, 13),
           child: Row(
             children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: joining ? c.acc : c.acc.withValues(alpha: 0.62),
-                  shape: BoxShape.circle,
-                  boxShadow: joining
-                      ? [BoxShadow(color: c.acc.withValues(alpha: 0.45), blurRadius: 7)]
-                      : null,
-                ),
-              ),
+              EgSeat(icon: Symbols.meeting_room_rounded, size: 44, iconSize: 22, fill: joining ? 1 : 0),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -197,11 +219,12 @@ class _FoundRoomCard extends StatelessWidget {
 }
 
 class EgCTA extends StatefulWidget {
+  final IconData icon;
   final String title;
   final String sub;
   final bool primary;
   final VoidCallback onTap;
-  const EgCTA({super.key, required this.title, required this.sub, required this.onTap, this.primary = false});
+  const EgCTA({super.key, required this.icon, required this.title, required this.sub, required this.onTap, this.primary = false});
 
   @override
   State<EgCTA> createState() => _EgCTAState();
@@ -224,15 +247,15 @@ class _EgCTAState extends State<EgCTA> {
         duration: const Duration(milliseconds: 160),
         transform: Matrix4.translationValues(0, _hover ? -2 : 0, 0),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(28),
           boxShadow: widget.primary ? c.accShadow : c.panelShadow,
         ),
         child: Material(
           color: bg,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: border)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28), side: BorderSide(color: border)),
           child: InkWell(
             onTap: widget.onTap,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(28),
             overlayColor: WidgetStateProperty.resolveWith((states) {
               if (states.contains(WidgetState.pressed)) return fg.withValues(alpha: 0.12);
               if (states.contains(WidgetState.hovered)) return fg.withValues(alpha: 0.08);
@@ -243,6 +266,15 @@ class _EgCTAState extends State<EgCTA> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  EgSeat(
+                    icon: widget.icon,
+                    size: 48,
+                    iconSize: 24,
+                    seatColor: widget.primary ? fg.withValues(alpha: 0.14) : c.accDim,
+                    iconColor: fg,
+                    fill: 1,
+                  ),
+                  const SizedBox(height: 16),
                   Text(widget.title, style: egDisplay(c, size: 18, color: fg)),
                   const SizedBox(height: 4),
                   Text(widget.sub, style: egText(c, size: 12.5, color: fg.withValues(alpha: 0.78), height: 1.5)),

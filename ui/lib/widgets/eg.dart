@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../theme.dart';
 import 'fx.dart';
+import 'symbols.dart';
 
 // ---- 按钮 ----
 
@@ -37,8 +38,9 @@ class _EgButtonState extends State<EgButton> {
       EgBtnKind.danger => (Colors.transparent, c.bad, c.line2),
     };
     final pad = widget.small ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6) : const EdgeInsets.symmetric(horizontal: 20, vertical: 9);
-    // M3 Expressive:按钮一律药丸形。
-    const radius = 100.0;
+    // M3 Expressive:按钮静止时是药丸,按下时圆角收紧成大圆角矩形,松开弹回。
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final radius = enabled && _down && !reduced ? 28.0 : 100.0;
     return Opacity(
       opacity: enabled ? 1 : 0.45,
       child: MouseRegion(
@@ -46,7 +48,7 @@ class _EgButtonState extends State<EgButton> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: AnimatedScale(
-          scale: enabled && _down ? 0.955 : 1,
+          scale: enabled && _down && !reduced ? 0.955 : 1,
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOutCubic,
           child: AnimatedContainer(
@@ -344,7 +346,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
                     turns: _open ? 0.5 : 0,
                     duration: const Duration(milliseconds: 180),
                     curve: Curves.easeOutCubic,
-                    child: Icon(Icons.keyboard_arrow_down, size: 14, color: c.muted),
+                    child: Icon(Symbols.keyboard_arrow_down_rounded, size: 14, color: c.muted),
                   ),
                 ],
               ),
@@ -466,7 +468,7 @@ class EgPanel extends StatelessWidget {
   final Widget child;
   final Color? border;
   final double radius;
-  const EgPanel({super.key, required this.child, this.border, this.radius = 24});
+  const EgPanel({super.key, required this.child, this.border, this.radius = 28});
 
   @override
   Widget build(BuildContext context) {
@@ -524,9 +526,9 @@ class EgTable extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
     return EgPanel(
-      radius: 16,
+      radius: 20,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -595,9 +597,9 @@ class _RowState extends State<_Row> {
   }
 }
 
-// ---- 房间码块:全页唯一的记忆点,像素角括号悬停点亮 ----
+// ---- 房间码块:全页唯一的记忆点 ----
 
-class EgCodeBlock extends StatefulWidget {
+class EgCodeBlock extends StatelessWidget {
   final String label;
   final String code;
   final String copyLabel;
@@ -605,87 +607,40 @@ class EgCodeBlock extends StatefulWidget {
   const EgCodeBlock({super.key, required this.label, required this.code, required this.copyLabel, required this.onCopy});
 
   @override
-  State<EgCodeBlock> createState() => _EgCodeBlockState();
-}
-
-class _EgCodeBlockState extends State<EgCodeBlock> {
-  bool _hover = false;
-
-  @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
-    final brkColor = _hover ? c.acc : c.line2;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: Stack(
-        clipBehavior: Clip.none,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
+      decoration: BoxDecoration(
+        color: c.panel,
+        border: Border.all(color: c.line2),
+        borderRadius: BorderRadius.circular(28),
+        boxShadow: c.panelShadow,
+      ),
+      child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
-            decoration: BoxDecoration(
-              color: c.panel,
-              border: Border.all(color: c.line2),
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: c.panelShadow,
-            ),
-            child: Row(
+          EgSeat(icon: Symbols.qr_code_2_rounded, size: 48, iconSize: 24, fill: 1),
+          const SizedBox(width: 18),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(widget.label, style: egText(c, size: 11.5, color: c.muted, height: 1.4)),
-                      const SizedBox(height: 6),
-                      SelectableText(
-                        widget.code,
-                        style: egMono(c, size: 26, weight: FontWeight.w700, color: c.acc, letterSpacing: 2.5, height: 1.2),
-                      ),
-                    ],
-                  ),
+                Text(label, style: egText(c, size: 11.5, color: c.muted, height: 1.4)),
+                const SizedBox(height: 6),
+                SelectableText(
+                  code,
+                  style: egMono(c, size: 26, weight: FontWeight.w700, color: c.acc, letterSpacing: 2.5, height: 1.2),
                 ),
-                const SizedBox(width: 20),
-                EgButton(label: widget.copyLabel, small: true, onPressed: widget.onCopy),
               ],
             ),
           ),
-          // 像素角括号:品牌像素语言的唯一装饰性出现,悬停点亮。
-          for (final entry in const [
-            ('tl', 0),
-            ('tr', 1),
-            ('bl', 2),
-            ('brc', 3),
-          ].indexed)
-            Positioned(
-              top: entry.$2 == 0 || entry.$2 == 1 ? -2 : null,
-              bottom: entry.$2 == 2 || entry.$2 == 3 ? -2 : null,
-              left: entry.$2 == 0 || entry.$2 == 2 ? -2 : null,
-              right: entry.$2 == 1 || entry.$2 == 3 ? -2 : null,
-              child: Container(
-                width: 10,
-                height: 10,
-                decoration: BoxDecoration(
-                  border: Border(
-                    top: entry.$2 == 0 || entry.$2 == 1 ? BorderSide(color: brkColor, width: 2) : BorderSide.none,
-                    bottom: entry.$2 == 2 || entry.$2 == 3 ? BorderSide(color: brkColor, width: 2) : BorderSide.none,
-                    left: entry.$2 == 0 || entry.$2 == 2 ? BorderSide(color: brkColor, width: 2) : BorderSide.none,
-                    right: entry.$2 == 1 || entry.$2 == 3 ? BorderSide(color: brkColor, width: 2) : BorderSide.none,
-                  ),
-                  borderRadius: BorderRadius.only(
-                    topLeft: entry.$2 == 0 ? const Radius.circular(3) : Radius.zero,
-                    topRight: entry.$2 == 1 ? const Radius.circular(3) : Radius.zero,
-                    bottomLeft: entry.$2 == 2 ? const Radius.circular(3) : Radius.zero,
-                    bottomRight: entry.$2 == 3 ? const Radius.circular(3) : Radius.zero,
-                  ),
-                ),
-              ),
-            ),
+          const SizedBox(width: 20),
+          EgButton(label: copyLabel, small: true, onPressed: onCopy),
         ],
       ),
     );
   }
 }
-
 // ---- 终端:连接过程以控制台输出呈现,与真实日志同构 ----
 
 class EgTerminal extends StatelessWidget {
@@ -696,7 +651,7 @@ class EgTerminal extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
     return EgPanel(
-      radius: 14,
+      radius: 20,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
         child: Column(
@@ -766,7 +721,7 @@ class EgErrorTerm extends StatelessWidget {
       decoration: BoxDecoration(
         color: c.badDim,
         border: Border.all(color: c.bad),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

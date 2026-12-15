@@ -12,6 +12,7 @@ import '../i18n.dart';
 import '../theme.dart';
 import '../widgets/eg.dart';
 import '../widgets/fx.dart';
+import '../widgets/symbols.dart';
 
 class _HsvColorS {
   final double h, s, v;
@@ -441,6 +442,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 ctl: EgTag(app.langs.t('lic.mit'), color: c.faint),
               ),
               _Row(
+                title: app.langs.t('lic.symbols'),
+                hint: app.langs.t('lic.symbolsHint'),
+                ctl: EgTag(app.langs.t('lic.apache2'), color: c.faint),
+              ),
+              _Row(
                 last: true,
                 title: app.langs.t('lic.wintun'),
                 hint: app.langs.t('lic.wintunHint'),
@@ -461,7 +467,7 @@ class _SettingsPageState extends State<SettingsPage> {
       padding: const EdgeInsets.fromLTRB(12, 9, 9, 9),
       decoration: BoxDecoration(
         color: c.acc,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(32),
       ),
       child: Row(
         children: [
@@ -1124,7 +1130,7 @@ class _ResetPillState extends State<_ResetPill> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.restart_alt, size: 15, color: widget.fg),
+                    Icon(Symbols.restart_alt_rounded, size: 15, color: widget.fg),
                     const SizedBox(width: 6),
                     Text(widget.label, style: egText(c, size: 12, weight: FontWeight.w700, color: widget.fg)),
                   ],
@@ -1186,7 +1192,7 @@ class _PickSwatchButtonState extends State<_PickSwatchButton> {
                 ),
               ],
             ),
-            child: Icon(Icons.palette_outlined, size: 19, color: ink),
+            child: Icon(Symbols.palette_rounded, size: 19, color: ink, fill: 1),
           ),
         ),
       ),

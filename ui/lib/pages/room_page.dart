@@ -12,6 +12,7 @@ import '../theme.dart';
 import '../widgets/eg.dart';
 import '../widgets/fx.dart';
 import '../widgets/qr_view.dart';
+import '../widgets/symbols.dart';
 
 class RoomPage extends StatefulWidget {
   final VoidCallback goHome;
@@ -27,7 +28,6 @@ class _RoomPageState extends State<RoomPage> {
   bool _guideOpen = false;
   bool _copied = false;
   bool _inviteCopied = false;
-  bool _hover = false;
 
   @override
   void initState() {
@@ -41,8 +41,8 @@ class _RoomPageState extends State<RoomPage> {
     final c = Eg.of(context).c;
 
     if (!app.inRoom) {
-      // 空态:页头与传输页同一语法(大标题 + 元信息),下面是一张温室虚线卡——
-      // 复用 .drop 的语言:像素温室、一句说明、创建与加入两个出口。
+      // 空态:页头与传输页同一语法(大标题 + 元信息),下面是一张 tonal 英雄卡:
+      // 大图标示意、一句说明、创建与加入两个出口。
       return StaggerIn(
         children: [
           Row(
@@ -58,43 +58,17 @@ class _RoomPageState extends State<RoomPage> {
           ),
           Padding(
             padding: const EdgeInsets.only(top: 22),
-            child: MouseRegion(
-              cursor: SystemMouseCursors.basic,
-              onEnter: (_) => setState(() => _hover = true),
-              onExit: (_) => setState(() => _hover = false),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                transform: Matrix4.translationValues(0, _hover ? -2 : 0, 0),
-                child: DashedBorder(
-                  color: _hover ? c.acc : c.line2,
-                  radius: 18,
-                  child: Container(
-                    color: _hover ? c.panel2 : null,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 44),
-                    child: Column(
-                      children: [
-                        PixelArt(rects: egRoomArt(c), cols: 20, rows: 15, scale: 7),
-                        const SizedBox(height: 16),
-                        Text(app.langs.t('room.emptyTitle'), style: egDisplay(c, size: 16)),
-                        const SizedBox(height: 8),
-                        Text(
-                          app.langs.t('room.emptyBody'),
-                          textAlign: TextAlign.center,
-                          style: egText(c, size: 12.5, color: c.faint, height: 1.6),
-                        ),
-                        const SizedBox(height: 18),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            EgButton(label: app.langs.t('home.create'), kind: EgBtnKind.primary, onPressed: widget.onCreate),
-                            const SizedBox(width: 8),
-                            EgButton(label: app.langs.t('home.join'), onPressed: widget.onJoin),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+            child: EgEmptyHero(
+              icon: Symbols.group_add_rounded,
+              title: app.langs.t('room.emptyTitle'),
+              body: app.langs.t('room.emptyBody'),
+              footer: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  EgButton(label: app.langs.t('home.create'), kind: EgBtnKind.primary, onPressed: widget.onCreate),
+                  const SizedBox(width: 8),
+                  EgButton(label: app.langs.t('home.join'), onPressed: widget.onJoin),
+                ],
               ),
             ),
           ),
@@ -206,7 +180,7 @@ class _RoomPageState extends State<RoomPage> {
                       AnimatedRotation(
                         turns: _guideOpen ? 0.25 : 0,
                         duration: const Duration(milliseconds: 180),
-                        child: Icon(Icons.chevron_right, size: 18, color: c.acc),
+                        child: Icon(Symbols.chevron_right_rounded, size: 18, color: c.acc),
                       ),
                     ],
                   ),

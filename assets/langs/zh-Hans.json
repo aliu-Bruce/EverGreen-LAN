@@ -269,4 +269,9 @@
   "lic.bsd3": "BSD-3-Clause",
   "lic.mit": "MIT",
   "lic.wintunLicense": "WireGuard 许可"
+,
+  "lic.symbols": "Material Symbols Rounded 图标",
+  "lic.symbolsHint": "图标字体(仅 Rounded 家族)",
+  "lic.apache2": "Apache-2.0"
+
 }
