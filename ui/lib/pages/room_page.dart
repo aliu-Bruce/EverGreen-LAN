@@ -369,7 +369,7 @@ class _SharePanel extends StatelessWidget {
               ],
             ),
           ),
-          Container(height: 1, color: c.line),
+          const SizedBox(height: 2),
           _ShareRow(
             c: c,
             label: t('room.lan'),
@@ -559,8 +559,8 @@ class _MembersTable extends StatelessWidget {
               opacity: enabled ? 1 : 0.35,
               child: EgSeat(
                 icon: inThisCall ? Symbols.call_end_rounded : Symbols.phone_rounded,
-                size: 34,
-                iconSize: 18,
+                size: 40,
+                iconSize: 20,
                 seatColor: inThisCall ? c.badDim : c.accDim,
                 iconColor: inThisCall ? c.bad : c.acc,
                 fill: 1,
@@ -581,6 +581,8 @@ class _MembersTable extends StatelessWidget {
       [
         Row(
           children: [
+            EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.accDim, iconColor: c.acc, fill: 1),
+            const SizedBox(width: 10),
             Flexible(child: Text(app.prefs.name, style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
             const SizedBox(width: 8),
             if (hosting) EgTag(t('tag.host'), color: c.warn),
@@ -599,7 +601,7 @@ class _MembersTable extends StatelessWidget {
       for (final m in app.members) {
         final ip = (m['ip'] as String?) ?? '';
         rows.add([
-          Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600)),
+          Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: c.muted), const SizedBox(width: 10), Flexible(child: Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(ip.isEmpty ? '—' : ip, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
           _latencyCell(c, app.latencies[ip]),
@@ -614,7 +616,7 @@ class _MembersTable extends StatelessWidget {
         for (final r in others) {
           final ip = (r['ip'] as String?) ?? '';
           rows.add([
-            Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600)),
+            Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: c.muted), const SizedBox(width: 10), Flexible(child: Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
             Text(ip, style: egMono(c, size: 12.5, color: c.muted)),
             Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
             _latencyCell(c, app.latencies[ip]),
@@ -623,7 +625,7 @@ class _MembersTable extends StatelessWidget {
         }
       } else {
         rows.add([
-          Text(app.hostName ?? '—', style: egText(c, size: 13, weight: FontWeight.w600)),
+          Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.accDim, iconColor: c.acc, fill: 1), const SizedBox(width: 10), Flexible(child: Text(app.hostName ?? '—', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(app.hostAddr, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
           _latencyCell(c, app.latencies[app.hostAddr]),

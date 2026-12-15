@@ -71,7 +71,7 @@ class EgTitleBar extends StatefulWidget {
   const EgTitleBar({super.key});
 
   /// 标题行可视高度;整条占位见 [EgWindow.titleBarHeight]。
-  static const double height = 40;
+  static const double height = 44;
 
   /// 右侧按钮簇宽度(3 × 46)。三平台的拖动区都按它让位。
   static const double buttonsWidth = 138;
@@ -201,7 +201,7 @@ class _TitleButtonState extends State<_TitleButton> {
           width: EgTitleBar.buttonsWidth / 3,
           alignment: Alignment.center,
           decoration: BoxDecoration(color: bg),
-          child: Icon(widget.icon, size: 16, color: fg, weight: 600),
+          child: Icon(widget.icon, size: 18, color: fg, weight: 600),
         ),
       ),
     );

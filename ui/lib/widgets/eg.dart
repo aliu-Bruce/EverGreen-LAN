@@ -1,5 +1,6 @@
 // 通用小部件:按钮、分段控件、下拉、开关、表格、代码块与终端。
 // 全部取色来自主题令牌;状态层遵循 M3:悬停 8%、按压 12% 的着色叠加。
+import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -23,7 +24,28 @@ class EgButton extends StatefulWidget {
   State<EgButton> createState() => _EgButtonState();
 }
 
-class _EgButtonState extends State<EgButton> {
+class _EgButtonState extends State<EgButton> with SingleTickerProviderStateMixin {
+  // 按压形变只由这一条弹簧驱动:容器、材质、水波三层同帧同圆角,不会错位闪烁。
+  late final AnimationController _morph = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  bool _down = false;
+
+  @override
+  void dispose() {
+    _morph.dispose();
+    super.dispose();
+  }
+
+  void _setDown(bool v) {
+    if (_down == v) return;
+    setState(() => _down = v);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _morph.value = v ? 1 : 0;
+      return;
+    }
+    final desc = SpringDescription.withDampingRatio(mass: 1, stiffness: 380, ratio: 0.85);
+    _morph.animateWith(SpringSimulation(desc, _morph.value, v ? 1 : 0, 0));
+  }
+
   @override
   Widget build(BuildContext context) {
     final eg = Eg.of(context);
@@ -31,45 +53,47 @@ class _EgButtonState extends State<EgButton> {
     final enabled = widget.onPressed != null;
     final (bg, fg, border) = switch (widget.kind) {
       EgBtnKind.primary => (c.acc, c.accInk, c.acc),
-      EgBtnKind.ghost => (c.panel, c.text, c.line2),
-      EgBtnKind.danger => (Colors.transparent, c.bad, c.line2),
+      // 次级按钮是 tonal 色块(无描边);危险态是 error 容器色。
+      EgBtnKind.ghost => (c.panel2, c.text, Colors.transparent),
+      EgBtnKind.danger => (c.badDim, c.bad, Colors.transparent),
     };
-    final pad = widget.small ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6) : const EdgeInsets.symmetric(horizontal: 20, vertical: 9);
-    // 表面与形变恒定:按压只给状态层,不做缩放/圆角动画,避免真机合成层闪黑闪白。
-    const radius = 100.0;
+    final pad = widget.small ? const EdgeInsets.symmetric(horizontal: 16, vertical: 9) : const EdgeInsets.symmetric(horizontal: 22, vertical: 12);
     return Opacity(
       opacity: enabled ? 1 : 0.45,
       child: MouseRegion(
         cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(radius),
-            boxShadow: enabled && widget.kind == EgBtnKind.primary ? c.accShadow : (widget.kind == EgBtnKind.ghost ? c.panelShadow : null),
-          ),
-          child: Material(
-            color: bg,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(radius),
-              side: BorderSide(color: border),
-            ),
-            child: InkWell(
-              onTap: widget.onPressed,
-              borderRadius: BorderRadius.circular(radius),
-              overlayColor: WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.pressed)) return fg.withValues(alpha: 0.12);
-                if (states.contains(WidgetState.hovered)) return fg.withValues(alpha: 0.08);
-                return Colors.transparent;
-              }),
-              child: Padding(
-                padding: pad,
-                child: Text(
-                  widget.label,
-                  style: egText(c, size: widget.small ? 12 : 13.5, color: fg, weight: FontWeight.w700, height: 1.3),
+        child: AnimatedBuilder(
+          animation: _morph,
+          builder: (context, _) {
+            final t = _morph.value.clamp(0.0, 1.0);
+            final radius = 100.0 + (28.0 - 100.0) * t; // 药丸 → 大圆角矩形
+            return Material(
+              color: bg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(radius),
+                side: BorderSide(color: border),
+              ),
+              child: InkWell(
+                onTap: widget.onPressed,
+                borderRadius: BorderRadius.circular(radius),
+                onTapDown: enabled ? (_) => _setDown(true) : null,
+                onTapUp: enabled ? (_) => _setDown(false) : null,
+                onTapCancel: enabled ? () => _setDown(false) : null,
+                overlayColor: WidgetStateProperty.resolveWith((states) {
+                  if (states.contains(WidgetState.pressed)) return fg.withValues(alpha: 0.12);
+                  if (states.contains(WidgetState.hovered)) return fg.withValues(alpha: 0.08);
+                  return Colors.transparent;
+                }),
+                child: Padding(
+                  padding: pad,
+                  child: Text(
+                    widget.label,
+                    style: egText(c, size: widget.small ? 12 : 13.5, color: fg, weight: FontWeight.w700, height: 1.3),
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
@@ -153,7 +177,7 @@ class _SegBtnState extends State<_SegBtn> {
               (states) => (selected ? c.accInk : c.text).withValues(alpha: states.contains(WidgetState.pressed) ? 0.12 : states.contains(WidgetState.hovered) ? 0.08 : 0),
             ),
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: selected ? 15 : 16, vertical: 6),
+              padding: EdgeInsets.symmetric(horizontal: selected ? 15 : 16, vertical: 10),
               child: AnimatedDefaultTextStyle(
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOutCubic,
@@ -309,7 +333,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
             ),
             child: Container(
               constraints: const BoxConstraints(minWidth: 112, maxWidth: 320),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -398,38 +422,46 @@ class _EgSwitchState extends State<EgSwitch> {
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
     final on = widget.value;
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _press = true),
-      onTapUp: (_) => setState(() => _press = false),
-      onTapCancel: () => setState(() => _press = false),
-      onTap: () => widget.onChanged(!on),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        width: 40,
-        height: 22,
-        decoration: BoxDecoration(
-          color: on ? c.acc : c.panel2,
-          border: Border.all(color: on ? c.acc : c.line2),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: AnimatedAlign(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          alignment: on ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            margin: const EdgeInsets.all(1.5),
-            width: 18,
-            height: 18,
-            transformAlignment: Alignment.center,
-            transform: Matrix4.diagonal3Values(_press ? 1.35 : 1, 1, 1),
-            decoration: BoxDecoration(color: on ? c.accInk : c.faint, shape: BoxShape.circle),
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return Semantics(
+      button: true,
+      toggled: on,
+      child: GestureDetector(
+        onTapDown: (_) => setState(() => _press = true),
+        onTapUp: (_) => setState(() => _press = false),
+        onTapCancel: () => setState(() => _press = false),
+        onTap: () => widget.onChanged(!on),
+        child: AnimatedContainer(
+          duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
+          width: 52,
+          height: 32,
+          decoration: BoxDecoration(
+            color: on ? c.acc : c.panel2,
+            border: Border.all(color: on ? c.acc : c.line2, width: 1.5),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: AnimatedAlign(
+            duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: on ? Alignment.centerRight : Alignment.centerLeft,
+            child: AnimatedContainer(
+              duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+              width: _press ? 28 : 16,
+              height: 16,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: on ? c.accInk : c.faint, borderRadius: BorderRadius.circular(999)),
+              child: on
+                  ? Icon(Symbols.check_rounded, size: 12, color: c.acc, fill: 1, weight: 600)
+                  : null,
+            ),
           ),
         ),
       ),
     );
   }
 }
-
 // ---- 版式小件 ----
 
 // 小节标题:标题 + 等宽注脚,沿基线对齐。
@@ -462,18 +494,20 @@ class Sect extends StatelessWidget {
 class EgPanel extends StatelessWidget {
   final Widget child;
   final Color? border;
+  final Color? color;
   final double radius;
-  const EgPanel({super.key, required this.child, this.border, this.radius = 28});
+  const EgPanel({super.key, required this.child, this.border, this.color, this.radius = 28});
 
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
+    // 平面 tonal 卡:不投影、不描边(除非调用方显式要边),圆角吃主题缩放。
+    final r = (radius * c.radiusScale).clamp(0.0, 999.0);
     return Container(
       decoration: BoxDecoration(
-        color: c.panel,
+        color: color ?? c.panel,
         border: border == null ? null : Border.all(color: border!),
-        borderRadius: BorderRadius.circular(radius),
-        boxShadow: c.panelShadow,
+        borderRadius: BorderRadius.circular(r),
       ),
       child: child,
     );
@@ -523,7 +557,7 @@ class EgTable extends StatelessWidget {
     return EgPanel(
       radius: 20,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular((20 * c.radiusScale).clamp(0.0, 999.0)),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -539,10 +573,10 @@ class EgTable extends StatelessWidget {
                   ),
               ],
             ),
-            Container(height: 1, color: c.line),
+            const SizedBox(height: 4),
             for (final (i, row) in rows.indexed) ...[
               _Row(c: c, cells: row, flexes: flexes, last: i == rows.length - 1),
-              if (i != rows.length - 1) Container(height: 1, color: c.line),
+              if (i != rows.length - 1) const SizedBox(height: 2),
             ],
           ],
         ),
@@ -608,9 +642,7 @@ class EgCodeBlock extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
       decoration: BoxDecoration(
         color: c.panel,
-        border: Border.all(color: c.line2),
-        borderRadius: BorderRadius.circular(28),
-        boxShadow: c.panelShadow,
+        borderRadius: BorderRadius.circular((28 * c.radiusScale).clamp(0.0, 999.0)),
       ),
       child: Row(
         children: [
@@ -715,8 +747,7 @@ class EgErrorTerm extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: c.badDim,
-        border: Border.all(color: c.bad),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular((20 * c.radiusScale).clamp(0.0, 999.0)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

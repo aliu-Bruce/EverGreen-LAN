@@ -297,7 +297,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 ctl: EgInput(controller: _name, width: 150, maxLength: 24, onChanged: app.setName),
               ),
               _Row(
-                last: true,
                 title: app.langs.t('set.lang'),
                 hint: app.langs.t('set.langHint'),
                 ctl: EgDropdown<String>(
@@ -313,7 +312,6 @@ class _SettingsPageState extends State<SettingsPage> {
         if (app.canElevate)
           EgPanel(
             child: _Row(
-              last: true,
               title: app.langs.t('set.perm'),
               hint: app.admin == true
                   ? app.langs.t('set.permAdminHint')
@@ -419,7 +417,6 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               _Row(title: app.langs.t('set.version'), ctl: EgTag('v0.1.0-dev', color: c.faint)),
               _Row(
-                last: true,
                 title: app.langs.t('set.license'),
                 hint: app.langs.t('set.licenseHint'),
                 ctl: EgTag(app.langs.t('tag.apache')),
@@ -448,7 +445,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 ctl: EgTag(app.langs.t('lic.apache2'), color: c.faint),
               ),
               _Row(
-                last: true,
                 title: app.langs.t('lic.wintun'),
                 hint: app.langs.t('lic.wintunHint'),
                 ctl: EgTag(app.langs.t('lic.wintunLicense'), color: c.faint),
@@ -468,7 +464,7 @@ class _SettingsPageState extends State<SettingsPage> {
       padding: const EdgeInsets.fromLTRB(12, 9, 9, 9),
       decoration: BoxDecoration(
         color: c.acc,
-        borderRadius: BorderRadius.circular(32),
+        borderRadius: BorderRadius.circular((32 * c.radiusScale).clamp(0.0, 999.0)),
       ),
       child: Row(
         children: [
@@ -1128,7 +1124,7 @@ class _ResetPillState extends State<_ResetPill> {
               onTapUp: (_) => setState(() => _down = false),
               onTapCancel: () => setState(() => _down = false),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1236,7 +1232,7 @@ class _StepBtnState extends State<_StepBtn> {
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               // 悬停加深用不透明混合色:半透明目标与不透明底插值中途会变暗。
               color: _hover ? Color.lerp(c.accDim, c.acc, 0.25)! : c.accDim,
@@ -1250,20 +1246,19 @@ class _StepBtnState extends State<_StepBtn> {
   }
 }
 
-// 一行设置:左标题+注脚,右控件;行间以细线分隔,末行无线。
+// 一行设置:左标题+注脚,右控件;行间靠留白区分,不画分隔线。
 class _Row extends StatelessWidget {
   final String title;
   final String? hint;
   final Widget ctl;
-  final bool last;
-  const _Row({required this.title, this.hint, required this.ctl, this.last = false});
+  const _Row({required this.title, this.hint, required this.ctl});
 
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 20),
-      decoration: BoxDecoration(border: last ? null : Border(bottom: BorderSide(color: c.line))),
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+      
       child: Row(
         children: [
           Expanded(

@@ -1,6 +1,7 @@
 // EverGreen LAN 界面入口:温室外壳(侧栏/顶栏)、页面路由与引导覆盖。
 import 'dart:async';
 
+import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/app_state.dart';
@@ -478,8 +479,6 @@ class Rail extends StatefulWidget {
 }
 
 class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
-  // M3 emphasized 缓动,与 mockup 的 --ease-emph 一致。
-  static const Cubic _ease = Cubic(0.2, 0, 0, 1);
 
   late final AnimationController _dotCtl =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 360));
@@ -527,11 +526,14 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
     final animate = _shown && _placedAt != widget.page && !MediaQuery.disableAnimationsOf(context);
     setState(() {
       if (animate) {
-        // 从当前显示位置出发滑向新位置。
-        final k = _ease.transform(_dotCtl.value);
+        // 从当前显示位置出发,弹簧驱动滑向新位置(打断时从当前位置续走)。
+        final k = _dotCtl.value.clamp(0.0, 1.0);
         _from = Offset.lerp(_from, _to, k)!;
         _to = pos;
-        _dotCtl.forward(from: 0);
+        _dotCtl.value = 0;
+        _dotCtl.animateWith(
+          SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 220, ratio: 0.85), 0, 1, 0),
+        );
       } else if (!_shown || !_dotCtl.isAnimating) {
         // 首次就位,或同页布局变化:直接跟随,不打断在跑的动画。
         _from = pos;
@@ -609,9 +611,9 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
                 AnimatedBuilder(
                   animation: _dotCtl,
                   builder: (context, _) {
-                    final raw = _dotCtl.value;
+                    final raw = _dotCtl.value.clamp(0.0, 1.0);
                     final s = 4 * raw * (1 - raw); // 途中拉伸的抛物线,峰值 1
-                    final pos = Offset.lerp(_from, _to, _ease.transform(raw))!;
+                    final pos = Offset.lerp(_from, _to, raw)!;
                     return Positioned(
                       left: pos.dx,
                       top: pos.dy,
@@ -736,7 +738,7 @@ class _NavItemState extends State<_NavItem> {
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
             decoration: BoxDecoration(
               // M3 Expressive:激活项是 tonal 容器底 + 满填充图标。
               // 静止态用栏底色(不透明)而非透明:与悬停色插值时不会先变暗再变亮。
@@ -767,7 +769,11 @@ class _NavItemState extends State<_NavItem> {
                   ),
                 ),
                 if (widget.cnt.isNotEmpty)
-                  Text(widget.cnt, style: egMono(c, size: 11, color: c.faint)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(color: widget.active ? c.acc : c.panel2, borderRadius: BorderRadius.circular(99)),
+                    child: Text(widget.cnt, style: egMono(c, size: 10.5, color: widget.active ? c.accInk : c.muted, weight: FontWeight.w600)),
+                  ),
               ],
             ),
           ),
@@ -796,8 +802,6 @@ class TopBar extends StatefulWidget {
 }
 
 class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
-  // M3 emphasized 缓动,与 mockup 的 --ease-emph 一致。
-  static const Cubic _ease = Cubic(0.2, 0, 0, 1);
 
   late final AnimationController _indCtl =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 320));
@@ -845,13 +849,16 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
     final animate = _shown && _placedAt != widget.page && !MediaQuery.disableAnimationsOf(context);
     setState(() {
       if (animate) {
-        // 从当前显示位置出发滑向新位置。
-        final k = _ease.transform(_indCtl.value);
+        // 从当前显示位置出发,弹簧驱动滑向新页签。
+        final k = _indCtl.value.clamp(0.0, 1.0);
         _fromL += (_toL - _fromL) * k;
         _fromW += (_toW - _fromW) * k;
         _toL = l;
         _toW = w;
-        _indCtl.forward(from: 0);
+        _indCtl.value = 0;
+        _indCtl.animateWith(
+          SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 220, ratio: 0.85), 0, 1, 0),
+        );
       } else if (!_shown || !_indCtl.isAnimating) {
         // 首次就位,或同页布局变化:直接跟随,不打断在跑的动画。
         _fromL = _toL = l;
@@ -871,20 +878,17 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
     final page = widget.page;
     final onGo = widget.onGo;
 
-    final tabs = <(ShellPage, String, String)>[
-      (ShellPage.home, t('nav.home'), ''),
-      (ShellPage.room, t('nav.room'), app.inRoom ? '${app.memberCount}/8' : ''),
-      (ShellPage.chat, t('nav.chat'), app.unreadChat > 0 ? '${app.unreadChat}' : ''),
-      (ShellPage.settings, t('nav.settings'), ''),
+    final tabs = <(ShellPage, IconData, String, String)>[
+      (ShellPage.home, Symbols.home_rounded, t('nav.home'), ''),
+      (ShellPage.room, Symbols.group_rounded, t('nav.room'), app.inRoom ? '${app.memberCount}/8' : ''),
+      (ShellPage.chat, Symbols.chat_bubble_rounded, t('nav.chat'), app.unreadChat > 0 ? '${app.unreadChat}' : ''),
+      (ShellPage.settings, Symbols.settings_rounded, t('nav.settings'), ''),
     ];
 
     return Container(
       height: 56,
       padding: const EdgeInsets.symmetric(horizontal: 22),
-      decoration: BoxDecoration(
-        // 透明底:渐变贯通,仅保留底边线分隔导航与内容。
-        border: Border(bottom: BorderSide(color: c.line)),
-      ),
+      // 透明底无边线:渐变贯通,导航与内容靠留白和下滑线区分。
       child: Row(
         children: [
           Row(
@@ -909,9 +913,10 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (final (target, label, cnt) in tabs)
+                        for (final (target, icon, label, cnt) in tabs)
                           _Tab(
                             c: c,
+                            icon: icon,
                             label: label,
                             cnt: cnt,
                             tabKey: _tabs[target],
@@ -925,7 +930,7 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
                   AnimatedBuilder(
                     animation: _indCtl,
                     builder: (context, _) {
-                      final k = _ease.transform(_indCtl.value);
+                      final k = _indCtl.value.clamp(0.0, 1.0);
                       return Positioned(
                         left: _fromL + (_toL - _fromL) * k,
                         bottom: 0,
@@ -976,15 +981,16 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
   }
 }
 
-// 顶栏页签:自身只保留透明占位边,激活指示由整条导航唯一的滑线表达。
+// 顶栏页签:图标 + 标签,激活指示由整条导航唯一的滑线表达。
 class _Tab extends StatefulWidget {
   final EgColors c;
+  final IconData icon;
   final String label;
   final String cnt;
   final bool active;
   final VoidCallback onTap;
   final Key? tabKey;
-  const _Tab({required this.c, required this.label, required this.cnt, required this.active, required this.onTap, this.tabKey});
+  const _Tab({required this.c, required this.icon, required this.label, required this.cnt, required this.active, required this.onTap, this.tabKey});
 
   @override
   State<_Tab> createState() => _TabState();
@@ -1013,10 +1019,16 @@ class _TabState extends State<_Tab> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Icon(widget.icon, size: 18, color: widget.active ? c.acc : (_hover ? c.text : c.muted), fill: widget.active ? 1 : 0, weight: 600),
+              const SizedBox(width: 6),
               Text(widget.label, style: egText(c, size: 13.5, color: widget.active ? c.acc : (_hover ? c.text : c.muted), weight: widget.active ? FontWeight.w600 : FontWeight.w400)),
               if (widget.cnt.isNotEmpty) ...[
                 const SizedBox(width: 7),
-                Text(widget.cnt, style: egMono(c, size: 11, color: c.faint)),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(color: widget.active ? c.acc : c.panel2, borderRadius: BorderRadius.circular(99)),
+                  child: Text(widget.cnt, style: egMono(c, size: 10.5, color: widget.active ? c.accInk : c.muted, weight: FontWeight.w600)),
+                ),
               ],
             ],
           ),

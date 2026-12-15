@@ -605,6 +605,6 @@ ThemeData egTheme(EgColors c) {
       labelLarge: egText(c, size: 13, weight: FontWeight.w600),
       titleLarge: egDisplay(c, size: 24),
     ),
-    dialogTheme: DialogThemeData(backgroundColor: c.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(32 * c.radiusScale), side: BorderSide(color: c.line2))),
+    dialogTheme: DialogThemeData(backgroundColor: c.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(32 * c.radiusScale))),
   );
 }

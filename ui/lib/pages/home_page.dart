@@ -1,4 +1,5 @@
 // 主页:本机信息条、两块主行动、局域网发现(空态)。
+import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_state.dart';
@@ -176,7 +177,7 @@ class _FoundRoomCard extends StatelessWidget {
         child: Transform.translate(offset: Offset(0, (1 - t) * 8), child: child),
       ),
       child: EgPanel(
-        border: joining ? c.acc : null,
+        color: joining ? c.accDim : null,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 13, 13, 13),
           child: Row(
@@ -230,60 +231,84 @@ class EgCTA extends StatefulWidget {
   State<EgCTA> createState() => _EgCTAState();
 }
 
-class _EgCTAState extends State<EgCTA> {
+class _EgCTAState extends State<EgCTA> with SingleTickerProviderStateMixin {
+  // 按压形变只由这一条弹簧驱动,三层圆角同帧一致。
+  late final AnimationController _morph = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  bool _down = false;
+
+  @override
+  void dispose() {
+    _morph.dispose();
+    super.dispose();
+  }
+
+  void _setDown(bool v) {
+    if (_down == v) return;
+    setState(() => _down = v);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _morph.value = v ? 1 : 0;
+      return;
+    }
+    final desc = SpringDescription.withDampingRatio(mass: 1, stiffness: 380, ratio: 0.85);
+    _morph.animateWith(SpringSimulation(desc, _morph.value, v ? 1 : 0, 0));
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
     final bg = widget.primary ? c.acc : c.panel;
     final fg = widget.primary ? c.accInk : c.text;
     final border = widget.primary ? c.acc : c.line2;
-    // 悬停只给状态层反馈,不做位移:位移会让表面从指针下移走,边缘处反复闪。
+    final baseR = 28 * c.radiusScale;
+    final pressR = 20 * c.radiusScale;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(28),
-          boxShadow: widget.primary ? c.accShadow : c.panelShadow,
-        ),
-        child: Material(
-          color: bg,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28), side: BorderSide(color: border)),
-          child: InkWell(
-            onTap: widget.onTap,
-            borderRadius: BorderRadius.circular(28),
-            overlayColor: WidgetStateProperty.resolveWith((states) {
-              if (states.contains(WidgetState.pressed)) return fg.withValues(alpha: 0.12);
-              if (states.contains(WidgetState.hovered)) return fg.withValues(alpha: 0.08);
-              return Colors.transparent;
-            }),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  EgSeat(
-                    icon: widget.icon,
-                    size: 48,
-                    iconSize: 26,
-                    seatColor: widget.primary ? fg.withValues(alpha: 0.14) : c.accDim,
-                    iconColor: fg,
-                    fill: 1,
-                  ),
-                  const SizedBox(height: 16),
-                  Text(widget.title, style: egDisplay(c, size: 18, color: fg)),
-                  const SizedBox(height: 4),
-                  Text(widget.sub, style: egText(c, size: 12.5, color: fg.withValues(alpha: 0.78), height: 1.5)),
-                ],
+      child: AnimatedBuilder(
+        animation: _morph,
+        builder: (context, _) {
+          final t = _morph.value.clamp(0.0, 1.0);
+          final radius = baseR + (pressR - baseR) * t;
+          return Material(
+            color: bg,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius), side: BorderSide(color: border)),
+            child: InkWell(
+              onTap: widget.onTap,
+              borderRadius: BorderRadius.circular(radius),
+              onTapDown: (_) => _setDown(true),
+              onTapUp: (_) => _setDown(false),
+              onTapCancel: () => _setDown(false),
+              overlayColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.pressed)) return fg.withValues(alpha: 0.12);
+                if (states.contains(WidgetState.hovered)) return fg.withValues(alpha: 0.08);
+                return Colors.transparent;
+              }),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    EgSeat(
+                      icon: widget.icon,
+                      size: 48,
+                      iconSize: 26,
+                      seatColor: widget.primary ? fg.withValues(alpha: 0.14) : c.accDim,
+                      iconColor: fg,
+                      fill: 1,
+                    ),
+                    const SizedBox(height: 16),
+                    Text(widget.title, style: egDisplay(c, size: 18, color: fg)),
+                    const SizedBox(height: 4),
+                    Text(widget.sub, style: egText(c, size: 12.5, color: fg.withValues(alpha: 0.78), height: 1.5)),
+                  ],
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
 }
-
 // 改名:清空则恢复默认名规则。
 Future<void> showRenameDialog(BuildContext context, AppState app) async {
   final c = Eg.of(context).c;

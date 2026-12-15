@@ -33,7 +33,7 @@ class _OnboardingState extends State<Onboarding> {
         decoration: BoxDecoration(
           color: c.panel,
           border: Border.all(color: c.line2),
-          borderRadius: BorderRadius.circular(32),
+          borderRadius: BorderRadius.circular((32 * c.radiusScale).clamp(0.0, 999.0)),
           boxShadow: c.bigShadow,
         ),
         child: Column(

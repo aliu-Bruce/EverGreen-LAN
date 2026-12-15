@@ -178,8 +178,8 @@ class _ChatPageState extends State<ChatPage> {
                       opacity: (!app.callBusy || inThisCall) ? 1 : 0.35,
                       child: EgSeat(
                         icon: inThisCall ? Symbols.call_end_rounded : Symbols.phone_rounded,
-                        size: 38,
-                        iconSize: 20,
+                        size: 44,
+                        iconSize: 22,
                         seatColor: inThisCall ? c.badDim : c.accDim,
                         iconColor: inThisCall ? c.bad : c.acc,
                         fill: 1,
@@ -225,7 +225,7 @@ class _ChatPageState extends State<ChatPage> {
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
                             onTap: () => _pickAndSendFile(app, effectiveTo),
-                            child: EgSeat(icon: Symbols.attach_file_rounded, size: 40, iconSize: 20, fill: 1),
+                            child: EgSeat(icon: Symbols.attach_file_rounded, size: 44, iconSize: 22, fill: 1),
                           ),
                         ),
                       ),
@@ -351,8 +351,8 @@ class _ChatPageState extends State<ChatPage> {
               children: [
                 EgSeat(
                   icon: Symbols.insert_drive_file_rounded,
-                  size: 40,
-                  iconSize: 20,
+                  size: 44,
+                  iconSize: 22,
                   seatColor: fg.withValues(alpha: 0.16),
                   iconColor: fg,
                   fill: 1,

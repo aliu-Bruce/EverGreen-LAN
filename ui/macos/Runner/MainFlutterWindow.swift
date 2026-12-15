@@ -7,7 +7,7 @@ import FlutterMacOS
 class MainFlutterWindow: NSWindow {
   // Keep in sync with lib/widgets/title_bar.dart:
   // EgTitleBar.height, EgTitleBar.buttonsWidth.
-  private static let flutterBarHeight: CGFloat = 40
+  private static let flutterBarHeight: CGFloat = 44
   private static let flutterButtonsWidth: CGFloat = 138
   private static let cornerRadius: CGFloat = 12
   private static let minContentWidth: CGFloat = 960
