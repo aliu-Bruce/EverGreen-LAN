@@ -273,6 +273,27 @@
 ,
   "lic.symbols": "Material Symbols Rounded 圖標",
   "lic.symbolsHint": "圖標字體(僅 Rounded 家族)",
-  "lic.apache2": "Apache-2.0"
+  "lic.apache2": "Apache-2.0",
+  "room.call": "呼叫",
+  "chat.title": "聊天",
+  "chat.all": "全部成員",
+  "chat.private": "私聊",
+  "chat.placeholder": "輸入訊息…",
+  "chat.empty": "還沒有訊息，發第一句吧",
+  "btn.send": "發送",
+  "call.incoming": "{name} 請求通話",
+  "call.accept": "接聽",
+  "call.reject": "拒絕",
+  "call.hangup": "掛斷",
+  "call.mute": "靜音",
+  "call.unmute": "取消靜音",
+  "call.calling": "呼叫中…",
+  "call.active": "通話中",
+  "call.busy": "對方忙線",
+  "call.rejected": "對方已拒絕",
+  "call.timeout": "對方未接聽",
+  "call.endedRemote": "對方已掛斷",
+  "call.endedLocal": "通話結束",
+  "call.failed": "呼叫失敗"
 
 }

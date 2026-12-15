@@ -347,13 +347,19 @@ func (m *Manager) finish(t *task, ok bool, errText string) {
 // ---- 接收 ----
 
 func (m *Manager) handle(st stream.Stream) {
-	peer := safePeer(st.Peer())
 	br := bufio.NewReaderSize(st, 4096)
 	line, err := readLineTimeout(br, 30*time.Second)
 	if err != nil {
 		_ = st.Close()
 		return
 	}
+	m.HandleAccepted(st, br, line)
+}
+
+// HandleAccepted 处理一条已读出报价行的来流;br 必须与读出首行时用的同一缓冲读取器,
+// 其中可能已预读了报价行之后的字节。
+func (m *Manager) HandleAccepted(st stream.Stream, br *bufio.Reader, line []byte) {
+	peer := safePeer(st.Peer())
 	var off wireOffer
 	if err := json.Unmarshal(line, &off); err != nil || off.T != "offer" || off.V != protoVersion {
 		_ = writeLine(st, wireResp{T: "reject", Reason: "不支持的传输协议"})

@@ -53,6 +53,25 @@ class TransferTask {
   double get progress => size <= 0 ? 0 : (done / size).clamp(0.0, 1.0);
 }
 
+// 一条聊天消息:toIP 为空表示群聊,否则是发给该成员的私聊。
+class ChatMessage {
+  final String id;
+  final String fromIP;
+  final String fromName;
+  final String toIP;
+  final String text;
+  final int ts; // Unix 毫秒
+
+  const ChatMessage({
+    required this.id,
+    required this.fromIP,
+    required this.fromName,
+    required this.toIP,
+    required this.text,
+    required this.ts,
+  });
+}
+
 class AppState extends ChangeNotifier {
   final Prefs prefs = Prefs();
   final EgLangs langs = EgLangs();
@@ -79,6 +98,19 @@ class AppState extends ChangeNotifier {
 
   // 文件传输:本房间内的待接收报价、进行中与最近记录。
   List<TransferTask> transfers = [];
+
+  // 聊天与通话:房间内消息流、成员名册(主机推送)、延迟表与一对一通话状态。
+  List<ChatMessage> chatMessages = [];
+  List<Map<String, dynamic>> roster = []; // 主机推送的全员名单(成员侧用),主机侧为空顶替用 members
+  Map<String, int> latencies = {}; // 隧道 IP → 往返毫秒
+  String callPhase = 'idle'; // idle / outgoing / incoming / active / ended
+  String? callPeerIP;
+  String? callPeerName;
+  String? callEndReason; // local / remote / rejected / busy / timeout / failed
+  String? callError;
+  bool callMuted = false;
+  DateTime? callStartedAt;
+  bool _latencyRunning = false;
 
   // 公网直连:开房后核心给出局域网地址;探测给出 NAT 映射地址。
   List<String> lanAddrs = [];
@@ -611,6 +643,149 @@ class AppState extends ChangeNotifier {
     return ip;
   }
 
+  // ---- 延迟 ----
+  List<String> _latencyTargets() {
+    final out = <String>[];
+    void add(String ip) {
+      if (ip.isNotEmpty && ip != (selfIp ?? '') && !out.contains(ip)) out.add(ip);
+    }
+
+    if (room == RoomState.hosting) {
+      for (final m in members) {
+        add((m['ip'] as String?) ?? '');
+      }
+    } else if (room == RoomState.joined) {
+      add(hostAddr);
+      for (final r in roster) {
+        add((r['ip'] as String?) ?? '');
+      }
+      for (final m in members) {
+        add((m['ip'] as String?) ?? '');
+      }
+    }
+    return out;
+  }
+
+  // 逐个测成员往返时延(成员经主机中继时测得的是全程往返),结果存 latencies。
+  Future<void> refreshLatencies() async {
+    if (!inRoom || _latencyRunning) return;
+    _latencyRunning = true;
+    try {
+      for (final ip in _latencyTargets()) {
+        if (!inRoom) break;
+        try {
+          final ack = await bridge.request({'op': 'ping', 'peer': ip}, timeout: const Duration(seconds: 4));
+          final ms = (ack['ms'] as num?)?.toInt();
+          if (ms != null) {
+            latencies[ip] = ms;
+          } else {
+            latencies.remove(ip);
+          }
+        } catch (_) {
+          latencies.remove(ip);
+        }
+        notifyListeners();
+      }
+    } finally {
+      _latencyRunning = false;
+    }
+  }
+
+  // ---- 聊天 ----
+  Future<void> sendChat(String toIP, String text) async {
+    if (!inRoom || text.trim().isEmpty) return;
+    try {
+      await bridge.request({'op': 'chat-send', 'to': toIP, 'text': text}, timeout: const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
+  void applyChatMessage(Map<String, dynamic> msg) {
+    final id = (msg['id'] as String?) ?? '';
+    final from = (msg['from'] as String?) ?? '';
+    if (id.isEmpty || chatMessages.any((m) => m.id == id && m.fromIP == from)) return;
+    chatMessages.add(ChatMessage(
+      id: id,
+      fromIP: from,
+      fromName: (msg['peerName'] as String?) ?? '',
+      toIP: (msg['to'] as String?) ?? '',
+      text: (msg['text'] as String?) ?? '',
+      ts: (msg['ts'] as num?)?.toInt() ?? 0,
+    ));
+    if (chatMessages.length > 300) {
+      chatMessages.removeRange(0, chatMessages.length - 300);
+    }
+  }
+
+  // ---- 通话 ----
+  bool get inCall => callPhase == 'active';
+  bool get callBusy => callPhase == 'outgoing' || callPhase == 'incoming' || callPhase == 'active';
+
+  Future<void> inviteCall(String peerIP) async {
+    if (!inRoom || peerIP.isEmpty || callBusy) return;
+    try {
+      await bridge.request({'op': 'call-invite', 'peer': peerIP});
+    } catch (_) {}
+  }
+
+  Future<void> respondCall(bool accept) async {
+    try {
+      await bridge.request({'op': 'call-respond', 'accept': accept});
+    } catch (_) {}
+  }
+
+  Future<void> hangupCall() async {
+    try {
+      await bridge.request({'op': 'call-hangup'});
+    } catch (_) {}
+  }
+
+  Future<void> setCallMuted(bool muted) async {
+    callMuted = muted;
+    notifyListeners();
+    try {
+      await bridge.request({'op': 'call-mute', 'muted': muted});
+    } catch (_) {}
+  }
+
+  void clearCallEnded() {
+    if (callPhase != 'ended') return;
+    callPhase = 'idle';
+    callPeerIP = null;
+    callPeerName = null;
+    callEndReason = null;
+    callError = null;
+    callStartedAt = null;
+    callMuted = false;
+    notifyListeners();
+  }
+
+  void applyCallState(Map<String, dynamic> msg) {
+    final state = (msg['state'] as String?) ?? '';
+    if (state.isEmpty) return;
+    callPhase = state;
+    final peer = (msg['peer'] as String?) ?? '';
+    if (peer.isNotEmpty) callPeerIP = peer;
+    final pname = (msg['peerName'] as String?) ?? '';
+    if (pname.isNotEmpty) callPeerName = pname;
+    if (state == 'active' && callStartedAt == null) {
+      callStartedAt = DateTime.now();
+    }
+    if (state == 'ended') {
+      callEndReason = (msg['reason'] as String?) ?? '';
+      callError = (msg['error'] as String?) ?? '';
+      callStartedAt = null;
+      callMuted = false;
+    }
+    if (state == 'idle') {
+      callPeerIP = null;
+      callPeerName = null;
+      callEndReason = null;
+      callError = null;
+      callStartedAt = null;
+      callMuted = false;
+    }
+  }
+
   TransferTask? _transferOf(String id) {
     for (final t in transfers) {
       if (t.id == id) return t;
@@ -736,6 +911,12 @@ class AppState extends ChangeNotifier {
           reportPermissionError(message);
         } else if (name == 'discovered') {
           discovered = ((msg['rooms'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
+        } else if (name == 'chat-msg') {
+          applyChatMessage(msg);
+        } else if (name == 'call-state') {
+          applyCallState(msg);
+        } else if (name == 'roster') {
+          roster = ((msg['list'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
         } else if (name == 'file-offer' || name == 'file-progress' || name == 'file-done') {
           _applyTransferEvent(name, msg);
         }
@@ -780,6 +961,16 @@ class AppState extends ChangeNotifier {
       hostName = null;
       members = [];
       transfers = [];
+      chatMessages = [];
+      roster = [];
+      latencies = {};
+      callPhase = 'idle';
+      callPeerIP = null;
+      callPeerName = null;
+      callEndReason = null;
+      callError = null;
+      callMuted = false;
+      callStartedAt = null;
       joinLog = [];
       joinError = null;
       discovered = [];

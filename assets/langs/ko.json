@@ -273,6 +273,27 @@
 ,
   "lic.symbols": "Material Symbols Rounded 아이콘",
   "lic.symbolsHint": "아이콘 폰트(Rounded 전용)",
-  "lic.apache2": "Apache-2.0"
+  "lic.apache2": "Apache-2.0",
+  "room.call": "통화",
+  "chat.title": "채팅",
+  "chat.all": "모두",
+  "chat.private": "개인 채팅",
+  "chat.placeholder": "메시지 입력…",
+  "chat.empty": "아직 메시지가 없습니다",
+  "btn.send": "보내기",
+  "call.incoming": "{name} 님의 발신 통화",
+  "call.accept": "받기",
+  "call.reject": "거절",
+  "call.hangup": "종료",
+  "call.mute": "음소거",
+  "call.unmute": "음소거 해제",
+  "call.calling": "발신 중…",
+  "call.active": "통화 중",
+  "call.busy": "상대가 통화 중",
+  "call.rejected": "상대가 거절함",
+  "call.timeout": "응답 없음",
+  "call.endedRemote": "상대가 종료함",
+  "call.endedLocal": "통화 종료",
+  "call.failed": "통화 실패"
 
 }

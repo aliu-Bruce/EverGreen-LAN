@@ -273,6 +273,27 @@
 ,
   "lic.symbols": "Material Symbols Rounded アイコン",
   "lic.symbolsHint": "アイコンフォント(Rounded のみ)",
-  "lic.apache2": "Apache-2.0"
+  "lic.apache2": "Apache-2.0",
+  "room.call": "通話",
+  "chat.title": "チャット",
+  "chat.all": "全員",
+  "chat.private": "個人チャット",
+  "chat.placeholder": "メッセージを入力…",
+  "chat.empty": "まだメッセージがありません",
+  "btn.send": "送信",
+  "call.incoming": "{name} から着信",
+  "call.accept": "出る",
+  "call.reject": "拒否",
+  "call.hangup": "終了",
+  "call.mute": "ミュート",
+  "call.unmute": "ミュート解除",
+  "call.calling": "発信中…",
+  "call.active": "通話中",
+  "call.busy": "話し中",
+  "call.rejected": "拒否されました",
+  "call.timeout": "応答なし",
+  "call.endedRemote": "相手が終了しました",
+  "call.endedLocal": "通話終了",
+  "call.failed": "発信失敗"
 
 }

@@ -273,6 +273,27 @@
 ,
   "lic.symbols": "Иконки Material Symbols Rounded",
   "lic.symbolsHint": "Шрифт иконок (только Rounded)",
-  "lic.apache2": "Apache-2.0"
+  "lic.apache2": "Apache-2.0",
+  "room.call": "Вызов",
+  "chat.title": "Чат",
+  "chat.all": "Все участники",
+  "chat.private": "Лично",
+  "chat.placeholder": "Введите сообщение…",
+  "chat.empty": "Сообщений пока нет",
+  "btn.send": "Отправить",
+  "call.incoming": "{name} звонит",
+  "call.accept": "Ответить",
+  "call.reject": "Отклонить",
+  "call.hangup": "Завершить",
+  "call.mute": "Выкл. звук",
+  "call.unmute": "Вкл. звук",
+  "call.calling": "Вызов…",
+  "call.active": "Идёт разговор",
+  "call.busy": "Занято",
+  "call.rejected": "Отклонено",
+  "call.timeout": "Нет ответа",
+  "call.endedRemote": "Завершено собеседником",
+  "call.endedLocal": "Разговор завершён",
+  "call.failed": "Вызов не удался"
 
 }

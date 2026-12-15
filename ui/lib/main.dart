@@ -77,6 +77,8 @@ class _ShellState extends State<Shell> {
   ShellPage _page = ShellPage.home;
   bool _wasInRoom = false;
   String? _shownPermissionError;
+  bool _callDialogOpen = false;
+  String? _callDialogKey;
   AppState? _listeningApp;
 
   // 状态变化时才自动跳转:刚入房→房间页,刚离房→回主页。
@@ -117,18 +119,70 @@ class _ShellState extends State<Shell> {
     final message = app.permissionError;
     if (message == null) {
       _shownPermissionError = null;
+    } else if (!identical(_shownPermissionError, message)) {
+      _shownPermissionError = message;
+      final kind = app.permissionRetryKind;
+      final retry = switch (kind) {
+        'create' => _goCreate,
+        'join' => () => unawaited(app.retryLastJoin()),
+        _ => _goCreate,
+      };
+      app.clearPermissionError();
+      _showCoreError(context, message, onRetry: retry);
+    }
+    _followIncomingCall(app);
+  }
+
+  // 来电响铃时弹接听框(一次只弹一个,接听/拒绝由通话条状态收尾)。
+  void _followIncomingCall(AppState app) {
+    if (app.callPhase != 'incoming' || app.callPeerIP == null) {
+      _callDialogKey = null;
       return;
     }
-    if (identical(_shownPermissionError, message)) return;
-    _shownPermissionError = message;
-    final kind = app.permissionRetryKind;
-    final retry = switch (kind) {
-      'create' => _goCreate,
-      'join' => () => unawaited(app.retryLastJoin()),
-      _ => _goCreate,
-    };
-    app.clearPermissionError();
-    _showCoreError(context, message, onRetry: retry);
+    final key = '${app.callPeerIP}@${app.callPeerName ?? ''}';
+    if (_callDialogOpen || _callDialogKey == key) return;
+    _callDialogKey = key;
+    _callDialogOpen = true;
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    final name = (app.callPeerName != null && app.callPeerName!.isNotEmpty)
+        ? app.callPeerName!
+        : app.callPeerIP!;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => EgSkinDialog(
+        title: t('call.incoming', {'name': name}),
+        child: Row(
+          children: [
+            EgSeat(icon: Symbols.phone_in_talk_rounded, size: 48, iconSize: 24, fill: 1),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(app.callPeerIP ?? '', style: egMono(Eg.of(dialogContext).c, size: 13, color: Eg.of(dialogContext).c.muted)),
+            ),
+          ],
+        ),
+        actions: [
+          EgButton(
+            label: t('call.reject'),
+            kind: EgBtnKind.danger,
+            small: true,
+            onPressed: () {
+              app.respondCall(false);
+              Navigator.of(dialogContext).pop();
+            },
+          ),
+          EgButton(
+            label: t('call.accept'),
+            kind: EgBtnKind.primary,
+            small: true,
+            onPressed: () {
+              app.respondCall(true);
+              Navigator.of(dialogContext).pop();
+            },
+          ),
+        ],
+      ),
+    ).whenComplete(() => _callDialogOpen = false);
   }
 
   void _goCreate() async {

@@ -273,6 +273,27 @@
 ,
   "lic.symbols": "Iconos Material Symbols Rounded",
   "lic.symbolsHint": "Fuente de iconos (solo Rounded)",
-  "lic.apache2": "Apache-2.0"
+  "lic.apache2": "Apache-2.0",
+  "room.call": "Llamar",
+  "chat.title": "Chat",
+  "chat.all": "Todos",
+  "chat.private": "Privado",
+  "chat.placeholder": "Escribe un mensaje…",
+  "chat.empty": "Aún no hay mensajes",
+  "btn.send": "Enviar",
+  "call.incoming": "{name} te llama",
+  "call.accept": "Contestar",
+  "call.reject": "Rechazar",
+  "call.hangup": "Colgar",
+  "call.mute": "Silenciar",
+  "call.unmute": "Activar sonido",
+  "call.calling": "Llamando…",
+  "call.active": "En llamada",
+  "call.busy": "Ocupado",
+  "call.rejected": "Rechazado",
+  "call.timeout": "Sin respuesta",
+  "call.endedRemote": "Terminado por el otro",
+  "call.endedLocal": "Llamada terminada",
+  "call.failed": "Llamada fallida"
 
 }

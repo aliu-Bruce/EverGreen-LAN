@@ -12,6 +12,10 @@
 //	      {"op":"test-stun","server":"stun.example:3478"} 用独立套接字试连,不进入房间
 //	      {"op":"env"} {"op":"elevate-core","addr":"127.0.0.1:port","token":"…"}
 //	      {"op":"send-file","to":"10.66.7.2","path":"…"} 向成员发文件
+//	      {"op":"ping","peer":"10.66.7.2"} 测与成员往返时延(peer 空 = 主机)
+//	      {"op":"chat-send","to":"…","text":"…"} 发聊天(to 空 = 群聊)
+//	      {"op":"call-invite","peer":"…"} / {"op":"call-respond","accept":true}
+//	      {"op":"call-hangup"} / {"op":"call-mute","muted":true}
 //	      {"op":"accept-file","transfer":"t1","path":"…"} 接受并指定保存路径
 //	      {"op":"reject-file","transfer":"t1","reason":"…"} 拒绝接收
 //	      {"op":"pick-file","title":"…"} / {"op":"pick-save","title":"…","name":"…"}
@@ -52,6 +56,7 @@ import (
 	"sync"
 	"time"
 
+	"eglan/internal/chat"
 	"eglan/internal/crypto"
 	"eglan/internal/disc"
 	"eglan/internal/elevate"
@@ -59,9 +64,11 @@ import (
 	"eglan/internal/firewall"
 	"eglan/internal/mesh"
 	"eglan/internal/room"
+	"eglan/internal/stream"
 	"eglan/internal/stun"
 	"eglan/internal/transfer"
 	"eglan/internal/tun"
+	"eglan/internal/voice"
 )
 
 // DefaultName 给未指定名字的成员起默认名:Player-系统用户名。
@@ -105,6 +112,9 @@ type request struct {
 	Transfer string `json:"transfer"`
 	Reason   string `json:"reason"`
 	Title    string `json:"title"`
+	Text     string `json:"text"`
+	Accept   bool   `json:"accept"`
+	Muted    bool   `json:"muted"`
 }
 
 // 平台能力以函数变量注入:生产走真实实现,测试可换成不建网卡的假设备。
@@ -128,15 +138,33 @@ type Bridge struct {
 	host  *mesh.Host
 	guest *mesh.Guest
 	xfer  *transfer.Manager
+	chat  *chat.Manager
 	dev   tun.Device
 	disc  *disc.Listener  // 空闲时的发现监听
 	discA *disc.Announcer // 开房时的信标播报
+
+	roomName string // 本机在房显示名,供聊天署名
+
+	voice *voice.Manager // 通话音频面(随房间启停由呼叫状态机驱动)
+
+	// 语音发送路由快照:采集协程只读这里,避免与持 b.mu 的拆房路径互等。
+	routeMu    sync.Mutex
+	routeHost  *mesh.Host
+	routeGuest *mesh.Guest
+	routePeer  string // 主机侧通话对端 IP,供采集协程发送语音时读
+
+	callMu       sync.Mutex
+	callPhase    string // idle / outgoing / incoming / active
+	callPeerIP   string
+	callPeerName string
+	callTimer    *time.Timer
 }
 
 // Run 从 in 逐行读请求、向 out 写应答,直到输入关闭;
 // 返回前打扫房间,保证不留虚拟网卡与监听。
 func Run(in io.Reader, out io.Writer) error {
 	b := &Bridge{in: in, state: "idle", quit: make(chan struct{})}
+	b.voice = voice.New(b.sendVoiceFrame)
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
 	b.out = enc
@@ -241,6 +269,18 @@ func (b *Bridge) dispatch(line string) {
 		b.opPickFile(req)
 	case "pick-save":
 		b.opPickSave(req)
+	case "ping":
+		go b.opPing(req)
+	case "chat-send":
+		b.opChatSend(req)
+	case "call-invite":
+		b.opCallInvite(req)
+	case "call-respond":
+		b.opCallRespond(req)
+	case "call-hangup":
+		b.opCallHangup(req)
+	case "call-mute":
+		b.opCallMute(req)
 	default:
 		b.errID(req.ID, "未知操作 %q", req.Op)
 	}
@@ -432,7 +472,9 @@ func (b *Bridge) opStartHost(req request) {
 	// 房间已起:停发现监听,改由本机播报,避免自己发现自己
 	b.stopDiscoveryLocked()
 	b.xfer = transfer.New(h.SelfIP(), h.Flow(), b.transferEvent)
-	go b.xfer.Serve()
+	b.chat = chat.New(h.SelfIP(), "", true, h.Flow(), b.chatName, b.onChatEvent)
+	h.SetVoiceSink(b.onVoiceFrame)
+	go b.acceptLoop(h.Flow(), b.xfer, b.chat)
 	if a, err := disc.Announce(disc.AnnounceConfig{
 		Name:    name,
 		Code:    code,
@@ -442,6 +484,8 @@ func (b *Bridge) opStartHost(req request) {
 		b.discA = a
 	}
 	b.host, b.dev, b.code, b.self, b.state = h, dev, code, cidr, "hosting"
+	b.roomName = name
+	b.setRoute(h, nil)
 	go b.pumpOut(dev, h)
 	go b.pumpIn(dev, localSource{ch: h.LocalOut(), done: h.Done()})
 	b.send(map[string]any{
@@ -514,10 +558,15 @@ func (b *Bridge) opJoin(req request) {
 			return
 		}
 		b.guest, b.dev, b.self, b.code, b.state = g, dev, cidr, req.Code, "joined"
+		b.setRoute(nil, g)
 		xfer := transfer.New(g.HostIP(), g.Flow(), b.transferEvent)
 		b.xfer = xfer
+		b.chat = chat.New(g.SelfNet().IP, g.HostIP().String(), false, g.Flow(), b.chatName, b.onChatEvent)
+		b.roomName = name
+		g.SetVoiceSink(b.onVoiceFrame)
+		go b.acceptLoop(g.Flow(), xfer, b.chat)
 		b.mu.Unlock()
-		go xfer.Serve()
+		go b.chat.ConnectHub()
 		go b.pumpOut(dev, g)
 		go b.pumpIn(dev, g)
 		fields := map[string]any{"type": "event", "name": "room-up", "state": "joined", "self": cidr, "host": g.HostName()}
@@ -572,6 +621,7 @@ func (b *Bridge) opMembers(req request) {
 	case "joined":
 		list = []mesh.MemberInfo{{
 			Name: b.guest.HostName(),
+			IP:   b.guest.HostIP().String(),
 			Pub:  hex.EncodeToString(b.guest.PeerPub()),
 		}}
 	}
@@ -727,6 +777,490 @@ func (b *Bridge) transferEvent(e transfer.Event) {
 	b.send(fields)
 }
 
+// ---- 来流分发:一条接受通道按首行类型分发到传输/聊天 ----
+
+func (b *Bridge) acceptLoop(flow *stream.Session, xfer *transfer.Manager, chatMgr *chat.Manager) {
+	for {
+		st, err := flow.Accept()
+		if err != nil {
+			if errors.Is(err, stream.ErrClosed) {
+				return
+			}
+			select {
+			case <-b.quit:
+				return
+			default:
+				continue
+			}
+		}
+		go b.dispatchStream(st, xfer, chatMgr)
+	}
+}
+
+func (b *Bridge) dispatchStream(st stream.Stream, xfer *transfer.Manager, chatMgr *chat.Manager) {
+	br := bufio.NewReaderSize(st, 4096)
+	type res struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		line, err := readLineIpc(br)
+		ch <- res{line, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			_ = st.Close()
+			return
+		}
+		var head struct {
+			T string `json:"t"`
+		}
+		_ = json.Unmarshal(r.line, &head)
+		switch head.T {
+		case "offer":
+			go xfer.HandleAccepted(st, br, r.line)
+		case "chat":
+			chatMgr.HandleAccepted(st, br, r.line)
+		default:
+			_ = st.Close()
+		}
+	case <-time.After(30 * time.Second):
+		_ = st.Close()
+	}
+}
+
+func readLineIpc(br *bufio.Reader) ([]byte, error) {
+	var b []byte
+	for {
+		c, err := br.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if c == '\n' {
+			if len(b) > 0 && b[len(b)-1] == '\r' {
+				b = b[:len(b)-1]
+			}
+			return b, nil
+		}
+		if len(b) >= 64*1024 {
+			return nil, errors.New("ipc: 协议行过长")
+		}
+		b = append(b, c)
+	}
+}
+
+// ---- 聊天与通话 ----
+
+func (b *Bridge) setRoute(host *mesh.Host, guest *mesh.Guest) {
+	b.routeMu.Lock()
+	b.routeHost = host
+	b.routeGuest = guest
+	b.routePeer = ""
+	b.routeMu.Unlock()
+}
+
+func (b *Bridge) setRoutePeer(peer string) {
+	b.routeMu.Lock()
+	b.routePeer = peer
+	b.routeMu.Unlock()
+}
+
+// selfIPLocked 返回本机隧道 IP(须持 b.mu)。
+func (b *Bridge) selfIPLocked() string {
+	if i := strings.IndexByte(b.self, '/'); i > 0 {
+		return b.self[:i]
+	}
+	return b.self
+}
+
+func (b *Bridge) chatName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.roomName != "" {
+		return b.roomName
+	}
+	return DefaultName()
+}
+
+func (b *Bridge) emitChatMsg(m chat.Message) {
+	b.send(map[string]any{
+		"type": "event", "name": "chat-msg",
+		"id": m.ID, "from": m.FromIP, "peerName": m.FromName,
+		"to": m.ToIP, "text": m.Text, "ts": m.TS,
+	})
+}
+
+func (b *Bridge) onChatEvent(e chat.Event) {
+	switch e.Kind {
+	case "msg":
+		m := e.Msg
+		b.mu.Lock()
+		hosting := b.state == "hosting"
+		self := b.selfIPLocked()
+		b.mu.Unlock()
+		// 主机只是转发的私聊不在主机界面显示(群聊与发给主机的照常显示)。
+		if hosting && m.ToIP != "" && m.ToIP != self {
+			return
+		}
+		b.emitChatMsg(m)
+	case "call":
+		b.handleCallSignal(e.Call)
+	case "roster":
+		list := make([]map[string]any, 0, len(e.Roster))
+		for _, r := range e.Roster {
+			list = append(list, map[string]any{"ip": r.IP, "name": r.Name})
+		}
+		b.send(map[string]any{"type": "event", "name": "roster", "list": list})
+	}
+}
+
+// emitCallStateLocked 上报通话状态变化(须持 callMu)。
+func (b *Bridge) emitCallStateLocked(state, reason, errText string) {
+	fields := map[string]any{
+		"type": "event", "name": "call-state",
+		"state": state, "peer": b.callPeerIP, "peerName": b.callPeerName,
+		"reason": reason,
+	}
+	if errText != "" {
+		fields["error"] = errText
+	}
+	b.send(fields)
+}
+
+func (b *Bridge) startRingTimerLocked() {
+	if b.callTimer != nil {
+		b.callTimer.Stop()
+	}
+	b.callTimer = time.AfterFunc(30*time.Second, b.onRingTimeout)
+}
+
+func (b *Bridge) stopRingTimerLocked() {
+	if b.callTimer != nil {
+		b.callTimer.Stop()
+		b.callTimer = nil
+	}
+}
+
+func (b *Bridge) onRingTimeout() {
+	b.callMu.Lock()
+	phase := b.callPhase
+	peer := b.callPeerIP
+	if phase == "idle" || phase == "active" {
+		b.callMu.Unlock()
+		return
+	}
+	b.callPhase = "idle"
+	b.callPeerIP = ""
+	b.callPeerName = ""
+	b.callTimer = nil
+	b.emitCallStateLocked("ended", "timeout", "")
+	b.callMu.Unlock()
+	if phase == "outgoing" && peer != "" {
+		b.sendCallSignal(peer, "hangup")
+	}
+}
+
+func (b *Bridge) sendCallSignal(peerIP, action string) {
+	b.mu.Lock()
+	mgr := b.chat
+	b.mu.Unlock()
+	if mgr != nil {
+		_ = mgr.SendCall(peerIP, action)
+	}
+}
+
+// startVoiceLocked 在呼叫已接通时打开音频;失败时回 idle 并发 ended(failed)。
+// 须持 callMu;成功返回 true。
+func (b *Bridge) startVoiceLocked() bool {
+	if b.voice == nil {
+		b.voice = voice.New(b.sendVoiceFrame)
+	}
+	b.setRoutePeer(b.callPeerIP)
+	if err := b.voice.Start(b.callPeerIP); err != nil {
+		b.setRoutePeer("")
+		b.callPhase = "idle"
+		b.callPeerIP = ""
+		b.callPeerName = ""
+		b.emitCallStateLocked("ended", "failed", err.Error())
+		return false
+	}
+	return true
+}
+
+// stopVoiceLocked 停音频并清路由(须持 callMu)。
+func (b *Bridge) stopVoiceLocked() {
+	b.setRoutePeer("")
+	if b.voice != nil {
+		b.voice.Stop()
+	}
+}
+
+func (b *Bridge) handleCallSignal(sig chat.CallSignal) {
+	b.mu.Lock()
+	hosting := b.state == "hosting"
+	self := b.selfIPLocked()
+	host := b.host
+	b.mu.Unlock()
+
+	if hosting && host != nil {
+		switch sig.Action {
+		case "invite":
+			host.SetVoicePair(sig.FromIP, sig.ToIP)
+		case "reject", "busy", "hangup":
+			host.ClearVoicePair(sig.FromIP)
+			host.ClearVoicePair(sig.ToIP)
+		}
+	}
+	if sig.ToIP != self {
+		return
+	}
+
+	switch sig.Action {
+	case "invite":
+		b.callMu.Lock()
+		if b.callPhase != "idle" {
+			b.callMu.Unlock()
+			b.sendCallSignal(sig.FromIP, "busy")
+			return
+		}
+		b.callPhase = "incoming"
+		b.callPeerIP = sig.FromIP
+		b.callPeerName = sig.FromName
+		b.startRingTimerLocked()
+		b.emitCallStateLocked("incoming", "", "")
+		b.callMu.Unlock()
+	case "accept":
+		b.callMu.Lock()
+		defer b.callMu.Unlock()
+		if b.callPhase != "outgoing" || b.callPeerIP != sig.FromIP {
+			return
+		}
+		if sig.FromName != "" {
+			b.callPeerName = sig.FromName
+		}
+		b.stopRingTimerLocked()
+		if !b.startVoiceLocked() {
+			return
+		}
+		b.callPhase = "active"
+		b.emitCallStateLocked("active", "", "")
+	case "reject", "busy":
+		b.callMu.Lock()
+		defer b.callMu.Unlock()
+		if b.callPhase != "outgoing" || b.callPeerIP != sig.FromIP {
+			return
+		}
+		b.stopRingTimerLocked()
+		b.callPhase = "idle"
+		b.callPeerIP = ""
+		b.callPeerName = ""
+		b.emitCallStateLocked("ended", sig.Action, "")
+	case "hangup":
+		b.callMu.Lock()
+		defer b.callMu.Unlock()
+		if b.callPhase == "idle" || b.callPeerIP != sig.FromIP {
+			return
+		}
+		b.stopRingTimerLocked()
+		b.stopVoiceLocked()
+		b.callPhase = "idle"
+		b.callPeerIP = ""
+		b.callPeerName = ""
+		b.emitCallStateLocked("ended", "remote", "")
+	}
+}
+
+func (b *Bridge) onVoiceFrame(fromIP string, seq uint16, audio []byte) {
+	if b.voice != nil {
+		b.voice.Play(fromIP, seq, audio)
+	}
+}
+
+func (b *Bridge) sendVoiceFrame(seq uint16, audio []byte) error {
+	b.routeMu.Lock()
+	host, guest, peer := b.routeHost, b.routeGuest, b.routePeer
+	b.routeMu.Unlock()
+	if host != nil {
+		if peer == "" {
+			return errors.New("voice: 无通话对端")
+		}
+		return host.SendVoiceTo(peer, seq, audio)
+	}
+	if guest != nil {
+		return guest.SendVoice(seq, audio)
+	}
+	return errors.New("voice: 未接入房间")
+}
+
+func (b *Bridge) lookupPeerName(ip string) string {
+	b.mu.Lock()
+	hosting := b.state == "hosting"
+	host := b.host
+	guest := b.guest
+	b.mu.Unlock()
+	if hosting && host != nil {
+		for _, m := range host.Members() {
+			if m.IP == ip {
+				return m.Name
+			}
+		}
+	}
+	if guest != nil && ip == guest.HostIP().String() {
+		return guest.HostName()
+	}
+	return ""
+}
+
+func (b *Bridge) opPing(req request) {
+	b.mu.Lock()
+	host, guest, state := b.host, b.guest, b.state
+	b.mu.Unlock()
+	var (
+		d   time.Duration
+		err error
+	)
+	switch state {
+	case "hosting":
+		d, err = host.ProbeMember(req.Peer)
+	case "joined":
+		d, err = guest.Probe(req.Peer, 0)
+	default:
+		err = errors.New("未在房间中")
+	}
+	if err != nil {
+		b.errID(req.ID, "探测延迟失败: %v", err)
+		return
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "target": req.Peer, "ms": d.Milliseconds()})
+}
+
+func (b *Bridge) opChatSend(req request) {
+	b.mu.Lock()
+	mgr := b.chat
+	b.mu.Unlock()
+	if mgr == nil {
+		b.errID(req.ID, "未在房间中,无法聊天")
+		return
+	}
+	msg, err := mgr.SendMessage(req.To, req.Text)
+	if err != nil {
+		b.errID(req.ID, "%v", err)
+		return
+	}
+	b.emitChatMsg(msg)
+	b.send(map[string]any{"type": "ok", "id": req.ID})
+}
+
+func (b *Bridge) opCallInvite(req request) {
+	b.mu.Lock()
+	mgr := b.chat
+	b.mu.Unlock()
+	if mgr == nil {
+		b.errID(req.ID, "未在房间中,无法呼叫")
+		return
+	}
+	if req.Peer == "" {
+		b.errID(req.ID, "缺少呼叫目标")
+		return
+	}
+	name := b.lookupPeerName(req.Peer)
+	b.callMu.Lock()
+	if b.callPhase != "idle" {
+		b.callMu.Unlock()
+		b.errID(req.ID, "已有通话进行中")
+		return
+	}
+	b.callPhase = "outgoing"
+	b.callPeerIP = req.Peer
+	b.callPeerName = name
+	b.startRingTimerLocked()
+	b.emitCallStateLocked("outgoing", "", "")
+	b.callMu.Unlock()
+	if err := mgr.SendCall(req.Peer, "invite"); err != nil {
+		b.callMu.Lock()
+		if b.callPhase == "outgoing" {
+			b.callPhase = "idle"
+			b.callPeerIP = ""
+			b.callPeerName = ""
+			b.stopRingTimerLocked()
+			b.emitCallStateLocked("ended", "failed", err.Error())
+		}
+		b.callMu.Unlock()
+		b.errID(req.ID, "呼叫失败: %v", err)
+		return
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "outgoing", "peer": req.Peer})
+}
+
+func (b *Bridge) opCallRespond(req request) {
+	b.mu.Lock()
+	mgr := b.chat
+	b.mu.Unlock()
+	if mgr == nil {
+		b.errID(req.ID, "未在房间中")
+		return
+	}
+	b.callMu.Lock()
+	defer b.callMu.Unlock()
+	if b.callPhase != "incoming" {
+		b.errID(req.ID, "当前没有来电")
+		return
+	}
+	peer := b.callPeerIP
+	if !req.Accept {
+		_ = mgr.SendCall(peer, "reject")
+		b.stopRingTimerLocked()
+		b.callPhase = "idle"
+		b.callPeerIP = ""
+		b.callPeerName = ""
+		b.emitCallStateLocked("ended", "local", "")
+		b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended"})
+		return
+	}
+	if err := mgr.SendCall(peer, "accept"); err != nil {
+		b.errID(req.ID, "接听失败: %v", err)
+		return
+	}
+	b.stopRingTimerLocked()
+	if !b.startVoiceLocked() {
+		b.errID(req.ID, "打开音频设备失败")
+		return
+	}
+	b.callPhase = "active"
+	b.emitCallStateLocked("active", "", "")
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "active"})
+}
+
+func (b *Bridge) opCallHangup(req request) {
+	b.mu.Lock()
+	mgr := b.chat
+	b.mu.Unlock()
+	b.callMu.Lock()
+	defer b.callMu.Unlock()
+	if b.callPhase != "idle" {
+		peer := b.callPeerIP
+		if mgr != nil && peer != "" {
+			_ = mgr.SendCall(peer, "hangup")
+		}
+		b.stopRingTimerLocked()
+		b.stopVoiceLocked()
+		b.callPhase = "idle"
+		b.callPeerIP = ""
+		b.callPeerName = ""
+		b.emitCallStateLocked("ended", "local", "")
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended"})
+}
+
+func (b *Bridge) opCallMute(req request) {
+	if b.voice != nil {
+		b.voice.SetMuted(req.Muted)
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "muted": req.Muted})
+}
+
 // opStun 从房间自身的 UDP 套接字探测公网映射;只有开房后套接字才存在。
 // 探测是一次用户显式动作,不做后台轮询。
 func (b *Bridge) opStun(req request) {
@@ -782,6 +1316,33 @@ func (b *Bridge) roomDown(message string) {
 
 // teardownLocked 关闭房间连接与网卡,状态回 idle;须持 b.mu。
 func (b *Bridge) teardownLocked() {
+	// 先撤语音路由快照:采集回调只读该快照,不碰 b.mu,停设备时不会互等。
+	b.setRoute(nil, nil)
+	// 通话与聊天先停(须在关流之前):停音频、停响铃计时、撤语音接收。
+	b.callMu.Lock()
+	if b.callTimer != nil {
+		b.callTimer.Stop()
+		b.callTimer = nil
+	}
+	b.callPhase = "idle"
+	b.callPeerIP = ""
+	b.callPeerName = ""
+	b.callMu.Unlock()
+	if b.voice != nil {
+		b.voice.Stop()
+	}
+	if b.chat != nil {
+		b.chat.Close()
+		b.chat = nil
+	}
+	if b.host != nil {
+		b.host.SetVoiceSink(nil)
+		b.host.ClearVoicePair(b.selfIPLocked())
+	}
+	if b.guest != nil {
+		b.guest.SetVoiceSink(nil)
+	}
+	b.roomName = ""
 	if b.xfer != nil {
 		b.xfer.Close()
 		b.xfer = nil
