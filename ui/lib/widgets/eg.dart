@@ -235,8 +235,13 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
             ),
             CompositedTransformFollower(
               link: _link,
-              targetAnchor: openUp ? Alignment.topLeft : Alignment.bottomLeft,
-              followerAnchor: openUp ? Alignment.bottomLeft : Alignment.topLeft,
+              // 触发器靠近右缘时菜单右对齐,避免宽于触发器的菜单溢出窗口。
+              targetAnchor: openUp
+                  ? (origin.dx + size.width > screen.width - 184 ? Alignment.topRight : Alignment.topLeft)
+                  : (origin.dx + size.width > screen.width - 184 ? Alignment.bottomRight : Alignment.bottomLeft),
+              followerAnchor: openUp
+                  ? (origin.dx + size.width > screen.width - 184 ? Alignment.bottomRight : Alignment.bottomLeft)
+                  : (origin.dx + size.width > screen.width - 184 ? Alignment.topRight : Alignment.topLeft),
               offset: openUp ? const Offset(0, -6) : const Offset(0, 6),
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: maxHeight),
@@ -252,17 +257,17 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
                     ),
                     child: Material(
                   color: c.panel,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: c.line2)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24), side: BorderSide(color: c.line2)),
                   elevation: 0,
                   shadowColor: Colors.transparent,
                   // 菜单宽度随内容伸缩:隧道地址这类长标签不换行也不截断。
                   child: IntrinsicWidth(
                     child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(24),
                         boxShadow: c.bigShadow,
                       ),
-                      padding: const EdgeInsets.all(5),
+                      padding: const EdgeInsets.all(6),
                       constraints: const BoxConstraints(minWidth: 168, maxWidth: 360),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -333,6 +338,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
   }
 }
 
+// 菜单项:整行小圆角(不是药丸),选中行 tonal 底 + 右侧勾。
 class _DdlOpt extends StatelessWidget {
   final EgColors c;
   final String label;
@@ -343,23 +349,37 @@ class _DdlOpt extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? c.accDim : c.panel,
-      borderRadius: BorderRadius.circular(100),
+      color: selected ? c.accDim : Colors.transparent,
+      borderRadius: BorderRadius.circular(12),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(100),
+        borderRadius: BorderRadius.circular(12),
         overlayColor: WidgetStateProperty.resolveWith(
           (states) => c.text.withValues(alpha: states.contains(WidgetState.pressed) ? 0.12 : states.contains(WidgetState.hovered) ? 0.08 : 0),
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Text(label, style: egText(c, size: 12.5, color: selected ? c.acc : c.muted, weight: selected ? FontWeight.w600 : FontWeight.w400, height: 1.4), maxLines: 1, overflow: TextOverflow.ellipsis),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: egText(c, size: 12.5, color: selected ? c.acc : c.muted, weight: selected ? FontWeight.w600 : FontWeight.w400, height: 1.4),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (selected) ...[
+                const SizedBox(width: 8),
+                Icon(Symbols.check_rounded, size: 18, color: c.acc, fill: 1, weight: 600),
+              ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
-
 // ---- 开关 ----
 
 class EgSwitch extends StatefulWidget {
