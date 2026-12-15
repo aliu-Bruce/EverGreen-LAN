@@ -7,40 +7,27 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 
-// 页面入场:逐个子元素上浮淡入,60ms 递进;每项由弹簧独立驱动,可打断续走。
+// 页面入场:逐个子元素上浮淡入,60ms 递进;整场由一个弹簧驱动,子项层同帧建立。
+// 每项各自延迟起弹簧会在真机上逐个闪(新层首帧),故保持单控制器铺满时间轴。
 // 旧页离场不演,新页独自入;系统开启"减少动态效果"时全部瞬时。
-class StaggerIn extends StatelessWidget {
+class StaggerIn extends StatefulWidget {
   final List<Widget> children;
   final double spacing; // 子项间距:默认 0(各页面自管间距),设置页传原型的 16。
   const StaggerIn({super.key, required this.children, this.spacing = 0});
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var i = 0; i < children.length; i++) ...[
-          if (i > 0 && spacing > 0) SizedBox(height: spacing),
-          _StaggerChild(index: i, child: children[i]),
-        ],
-      ],
-    );
-  }
+  State<StaggerIn> createState() => _StaggerInState();
 }
 
-class _StaggerChild extends StatefulWidget {
-  final int index;
-  final Widget child;
-  const _StaggerChild({required this.index, required this.child});
-
-  @override
-  State<_StaggerChild> createState() => _StaggerChildState();
-}
-
-class _StaggerChildState extends State<_StaggerChild> with SingleTickerProviderStateMixin {
-  late final AnimationController _ctl = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
+class _StaggerInState extends State<StaggerIn> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 540),
+  );
   bool _started = false;
 
+  // 入场判定放在 didChangeDependencies:initState 里不可查继承依赖。
+  // 驱动用物理弹簧(值域 0→1,允许轻微过冲给缩放回弹),不再叠定时曲线。
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -48,14 +35,11 @@ class _StaggerChildState extends State<_StaggerChild> with SingleTickerProviderS
     _started = true;
     if (MediaQuery.disableAnimationsOf(context)) {
       _ctl.value = 1;
-      return;
-    }
-    Future<void>.delayed(Duration(milliseconds: widget.index * 60), () {
-      if (!mounted) return;
+    } else {
       _ctl.animateWith(
-        SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 200, ratio: 0.85), 0, 1, 0),
+        SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 180, ratio: 0.85), 0, 1, 0),
       );
-    });
+    }
   }
 
   @override
@@ -66,20 +50,51 @@ class _StaggerChildState extends State<_StaggerChild> with SingleTickerProviderS
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return widget.child;
     return AnimatedBuilder(
       animation: _ctl,
+      builder: (context, child) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < widget.children.length; i++) ...[
+              if (i > 0 && widget.spacing > 0) SizedBox(height: widget.spacing),
+              _StaggerChild(
+                controller: _ctl,
+                index: i,
+                child: widget.children[i],
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _StaggerChild extends StatelessWidget {
+  final AnimationController controller;
+  final int index;
+  final Widget child;
+  const _StaggerChild({required this.controller, required this.index, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    if (reduced) return child;
+    final start = (index * 0.06).clamp(0.0, 0.6);
+    return AnimatedBuilder(
+      animation: controller,
       builder: (context, _) {
-        final raw = _ctl.value;
-        final t = raw.clamp(0.0, 1.0);
+        final raw = ((controller.value - start) / (1 - start)).clamp(0.0, 1.0);
+        // 透明与位移用钳后的弹簧进度;缩放直接吃弹簧原值,保留落位回弹。
         return Opacity(
-          opacity: t,
+          opacity: raw,
           child: Transform.translate(
-            offset: Offset(0, (1 - t) * 18),
+            offset: Offset(0, (1 - raw) * 18),
             child: Transform.scale(
-              scale: 0.975 + 0.025 * raw,
+              scale: 0.975 + 0.025 * controller.value.clamp(0.0, 1.1),
               alignment: Alignment.topCenter,
-              child: widget.child,
+              child: child,
             ),
           ),
         );

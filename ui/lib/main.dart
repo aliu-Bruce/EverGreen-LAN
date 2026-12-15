@@ -457,8 +457,9 @@ class _PageSwitcherState extends State<_PageSwitcher> with SingleTickerProviderS
       return;
     }
     _ctl.value = 0;
+    // 切页用临界阻尼(不过冲):升起不回弹,避免进页时反复晃动闪烁。
     _ctl.animateWith(
-      SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 200, ratio: 0.85), 0, 1, 0),
+      SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 200, ratio: 1.0), 0, 1, 0),
     );
   }
 
