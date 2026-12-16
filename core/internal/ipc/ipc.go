@@ -115,6 +115,7 @@ type request struct {
 	Text     string `json:"text"`
 	Accept   bool   `json:"accept"`
 	Muted    bool   `json:"muted"`
+	Rotate   bool   `json:"rotate"`
 }
 
 // 平台能力以函数变量注入:生产走真实实现,测试可换成不建网卡的假设备。
@@ -143,7 +144,11 @@ type Bridge struct {
 	disc  *disc.Listener  // 空闲时的发现监听
 	discA *disc.Announcer // 开房时的信标播报
 
-	roomName string // 本机在房显示名,供聊天署名
+	roomName   string // 本机在房显示名,供聊天署名
+	listenPort int    // 开房监听端口,换码后重启信标播报时复用
+
+	muteMu sync.Mutex
+	muted  map[string]bool // 房主禁言的成员隧道 IP(会话级,内存)
 
 	voice *voice.Manager // 通话音频面(随房间启停由呼叫状态机驱动)
 
@@ -281,6 +286,10 @@ func (b *Bridge) dispatch(line string) {
 		b.opCallHangup(req)
 	case "call-mute":
 		b.opCallMute(req)
+	case "kick-member":
+		b.opKickMember(req)
+	case "mute-member":
+		b.opMuteMember(req)
 	default:
 		b.errID(req.ID, "未知操作 %q", req.Op)
 	}
@@ -473,6 +482,7 @@ func (b *Bridge) opStartHost(req request) {
 	b.stopDiscoveryLocked()
 	b.xfer = transfer.New(h.SelfIP(), h.Flow(), b.transferEvent)
 	b.chat = chat.New(h.SelfIP(), "", true, h.Flow(), b.chatName, b.onChatEvent)
+	b.chat.SetFilter(b.isMutedIP)
 	h.SetVoiceSink(b.onVoiceFrame)
 	go b.acceptLoop(h.Flow(), b.xfer, b.chat)
 	if a, err := disc.Announce(disc.AnnounceConfig{
@@ -486,6 +496,7 @@ func (b *Bridge) opStartHost(req request) {
 	b.host, b.dev, b.code, b.self, b.state = h, dev, code, cidr, "hosting"
 	b.roomName = name
 	b.setRoute(h, nil)
+	b.listenPort = listen
 	go b.pumpOut(dev, h)
 	go b.pumpIn(dev, localSource{ch: h.LocalOut(), done: h.Done()})
 	b.send(map[string]any{
@@ -562,6 +573,7 @@ func (b *Bridge) opJoin(req request) {
 		xfer := transfer.New(g.HostIP(), g.Flow(), b.transferEvent)
 		b.xfer = xfer
 		b.chat = chat.New(g.SelfNet().IP, g.HostIP().String(), false, g.Flow(), b.chatName, b.onChatEvent)
+		b.chat.SetFilter(b.isMutedIP)
 		b.roomName = name
 		g.SetVoiceSink(b.onVoiceFrame)
 		go b.acceptLoop(g.Flow(), xfer, b.chat)
@@ -910,7 +922,7 @@ func (b *Bridge) onChatEvent(e chat.Event) {
 	case "roster":
 		list := make([]map[string]any, 0, len(e.Roster))
 		for _, r := range e.Roster {
-			list = append(list, map[string]any{"ip": r.IP, "name": r.Name})
+			list = append(list, map[string]any{"ip": r.IP, "name": r.Name, "muted": r.Muted})
 		}
 		b.send(map[string]any{"type": "event", "name": "roster", "list": list})
 	}
@@ -1261,6 +1273,90 @@ func (b *Bridge) opCallMute(req request) {
 	b.send(map[string]any{"type": "ok", "id": req.ID, "muted": req.Muted})
 }
 
+func (b *Bridge) isMutedIP(ip string) bool {
+	b.muteMu.Lock()
+	defer b.muteMu.Unlock()
+	return b.muted[ip]
+}
+
+// opKickMember 房主把成员移出房间;rotate 为真时同时更换房间码,被踢者无法用旧码再进。
+func (b *Bridge) opKickMember(req request) {
+	b.mu.Lock()
+	host, mgr, state := b.host, b.chat, b.state
+	b.mu.Unlock()
+	if state != "hosting" || host == nil {
+		b.errID(req.ID, "只有房主可以移出成员")
+		return
+	}
+	name, err := host.KickMember(req.Peer)
+	if err != nil {
+		b.errID(req.ID, "移出成员失败: %v", err)
+		return
+	}
+	if mgr != nil {
+		mgr.ClosePeer(req.Peer)
+	}
+	fields := map[string]any{
+		"type": "event", "name": "member-kicked",
+		"peer": req.Peer, "peerName": name, "rotated": false,
+	}
+	reply := map[string]any{"type": "ok", "id": req.ID, "peer": req.Peer, "peerName": name, "rotated": false}
+	if req.Rotate {
+		newCode, genErr := room.NewCode()
+		if genErr == nil {
+			host.SetPSK(room.Normalize(newCode))
+			b.mu.Lock()
+			b.code = newCode
+			roomName, listenPort := b.roomName, b.listenPort
+			if b.discA != nil {
+				b.discA.Close()
+				b.discA = nil
+			}
+			if a, aerr := disc.Announce(disc.AnnounceConfig{
+				Name:    roomName,
+				Code:    newCode,
+				Port:    listenPort,
+				Members: func() int { return len(host.Members()) + 1 },
+			}); aerr == nil {
+				b.discA = a
+			}
+			b.mu.Unlock()
+			fields["rotated"] = true
+			fields["code"] = room.Display(newCode)
+			reply["rotated"] = true
+			reply["code"] = room.Display(newCode)
+		}
+	}
+	b.send(fields)
+	b.send(reply)
+}
+
+// opMuteMember 房主禁言/解除禁言某成员(拦截其聊天转发与语音)。
+func (b *Bridge) opMuteMember(req request) {
+	b.mu.Lock()
+	host, mgr, state := b.host, b.chat, b.state
+	b.mu.Unlock()
+	if state != "hosting" || host == nil {
+		b.errID(req.ID, "只有房主可以禁言成员")
+		return
+	}
+	b.muteMu.Lock()
+	if b.muted == nil {
+		b.muted = map[string]bool{}
+	}
+	if req.Muted {
+		b.muted[req.Peer] = true
+	} else {
+		delete(b.muted, req.Peer)
+	}
+	b.muteMu.Unlock()
+	host.SetMutedMember(req.Peer, req.Muted)
+	if mgr != nil {
+		mgr.BroadcastRoster()
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "peer": req.Peer, "muted": req.Muted})
+}
+
 // opStun 从房间自身的 UDP 套接字探测公网映射;只有开房后套接字才存在。
 // 探测是一次用户显式动作,不做后台轮询。
 func (b *Bridge) opStun(req request) {
@@ -1343,6 +1439,9 @@ func (b *Bridge) teardownLocked() {
 		b.guest.SetVoiceSink(nil)
 	}
 	b.roomName = ""
+	b.muteMu.Lock()
+	b.muted = nil
+	b.muteMu.Unlock()
 	if b.xfer != nil {
 		b.xfer.Close()
 		b.xfer = nil
@@ -1409,7 +1508,11 @@ func (b *Bridge) pumpIn(dev tun.Device, from packetReceiver) {
 	for {
 		pkt, err := from.Recv()
 		if err != nil {
-			b.roomDown(fmt.Sprintf("房间接收结束: %v", err))
+			if errors.Is(err, mesh.ErrKicked) {
+				b.roomDown("已被房主移出房间")
+			} else {
+				b.roomDown(fmt.Sprintf("房间接收结束: %v", err))
+			}
 			return
 		}
 		if err := dev.Write(pkt); err != nil {

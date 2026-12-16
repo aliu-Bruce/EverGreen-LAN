@@ -124,6 +124,7 @@ class AppState extends ChangeNotifier {
   bool chatPageActive = false; // 聊天页在栈上时不计未读
   List<Map<String, dynamic>> roster = []; // 主机推送的全员名单(成员侧用),主机侧为空顶替用 members
   Map<String, int> latencies = {}; // 隧道 IP → 往返毫秒
+  final Set<String> blockedIPs = {}; // 本次会话拉黑的成员隧道 IP(仅内存,离房清空)
   String callPhase = 'idle'; // idle / outgoing / incoming / active / ended
   String? callPeerIP;
   String? callPeerName;
@@ -723,6 +724,7 @@ class AppState extends ChangeNotifier {
   void applyChatMessage(Map<String, dynamic> msg) {
     final id = (msg['id'] as String?) ?? '';
     final from = (msg['from'] as String?) ?? '';
+    if (blockedIPs.contains(from)) return; // 会话级拉黑:之后消息直接丢弃
     if (id.isEmpty || chatMessages.any((m) => m.id == id && m.fromIP == from)) return;
     chatMessages.add(ChatMessage(
       id: id,
@@ -742,6 +744,29 @@ class AppState extends ChangeNotifier {
     if (unreadChat == 0) return;
     unreadChat = 0;
     notifyListeners();
+  }
+
+  // ---- 会话级拉黑与房主管理 ----
+  bool isBlocked(String ip) => blockedIPs.contains(ip);
+
+  void toggleBlock(String ip) {
+    if (ip.isEmpty || ip == (selfIp ?? '')) return;
+    if (!blockedIPs.remove(ip)) blockedIPs.add(ip);
+    notifyListeners();
+  }
+
+  Future<void> setMemberMuted(String ip, bool muted) async {
+    try {
+      await bridge.request({'op': 'mute-member', 'peer': ip, 'muted': muted});
+    } catch (_) {}
+    await refreshMembers();
+  }
+
+  Future<void> kickMember(String ip, bool rotate) async {
+    try {
+      await bridge.request({'op': 'kick-member', 'peer': ip, 'rotate': rotate});
+    } catch (_) {}
+    await refreshMembers();
   }
 
   // 在聊天时间线里追加一条文件气泡(发出/收到的文件共用同一形态)。
@@ -993,14 +1018,18 @@ class AppState extends ChangeNotifier {
             phase: TransferPhase.offer,
           );
           _addTransfer(task);
-          _appendFileBubble(
-            fromIP: task.peer,
-            toIP: selfIp ?? '',
-            transferIds: [id],
-            fileName: task.name,
-            fileSize: task.size,
-            incoming: true,
-          );
+          if (blockedIPs.contains(task.peer)) {
+            unawaited(rejectTransfer(task)); // 拉黑者来文件:直接拒绝,不上屏不计数
+          } else {
+            _appendFileBubble(
+              fromIP: task.peer,
+              toIP: selfIp ?? '',
+              transferIds: [id],
+              fileName: task.name,
+              fileSize: task.size,
+              incoming: true,
+            );
+          }
         }
       case 'file-progress':
         final t = _transferOf(id) ?? _adoptTransfer(id, msg);
@@ -1089,6 +1118,10 @@ class AppState extends ChangeNotifier {
           reportPermissionError(message);
         } else if (name == 'discovered') {
           discovered = ((msg['rooms'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
+        } else if (name == 'member-kicked') {
+          final newCode = (msg['code'] as String?) ?? '';
+          if (newCode.isNotEmpty) code = newCode;
+          unawaited(refreshMembers());
         } else if (name == 'chat-msg') {
           applyChatMessage(msg);
         } else if (name == 'call-state') {
@@ -1141,6 +1174,7 @@ class AppState extends ChangeNotifier {
       transfers = [];
       chatMessages = [];
       unreadChat = 0;
+      blockedIPs.clear();
       roster = [];
       latencies = {};
       callPhase = 'idle';

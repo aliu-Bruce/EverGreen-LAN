@@ -541,33 +541,112 @@ class _MembersTable extends StatelessWidget {
     return Text(ms == null ? '—' : '$ms ms', style: egMono(c, size: 12.5, color: color));
   }
 
-  Widget _callCell(EgColors c, String ip) {
-    final t = (String k) => app.langs.t(k);
-    final inThisCall = app.inCall && app.callPeerIP == ip;
-    final enabled = ip.isNotEmpty && ip != (app.selfIp ?? '') && (!app.callBusy || inThisCall);
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Tooltip(
-        message: inThisCall ? t('call.hangup') : t('room.call'),
-        child: MouseRegion(
-          cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-          child: GestureDetector(
-            onTap: !enabled
-                ? null
-                : () => inThisCall ? app.hangupCall() : app.inviteCall(ip),
-            child: Opacity(
-              opacity: enabled ? 1 : 0.35,
-              child: EgSeat(
-                icon: inThisCall ? Symbols.call_end_rounded : Symbols.phone_rounded,
-                size: 40,
-                iconSize: 20,
-                seatColor: inThisCall ? c.badDim : c.accDim,
-                iconColor: inThisCall ? c.bad : c.acc,
-                fill: 1,
-              ),
+  Widget _seatButton(EgColors c, String tip, IconData icon, {required bool enabled, required bool active, required VoidCallback? onTap}) {
+    return Tooltip(
+      message: tip,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        child: GestureDetector(
+          onTap: enabled ? onTap : null,
+          child: Opacity(
+            opacity: enabled ? 1 : 0.35,
+            child: EgSeat(
+              icon: icon,
+              size: 34,
+              iconSize: 18,
+              seatColor: active ? c.badDim : c.accDim,
+              iconColor: active ? c.bad : c.acc,
+              fill: 1,
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  void _confirmKick(BuildContext context, EgColors c, String ip, String name) {
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => EgSkinDialog(
+        title: t('room.kickTitle'),
+        child: Text(t('room.kickBody', {'name': name}), style: egText(c, size: 13, color: c.muted, height: 1.6)),
+        actions: [
+          EgButton(label: t('btn.close'), small: true, onPressed: () => Navigator.of(dialogContext).pop()),
+          EgButton(
+            label: t('room.kickOnly'),
+            small: true,
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              app.kickMember(ip, false);
+            },
+          ),
+          EgButton(
+            label: t('room.kickRotate'),
+            kind: EgBtnKind.danger,
+            small: true,
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              app.kickMember(ip, true);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 操作列:呼叫 + [房主:禁言/踢出 | 成员:拉黑];自己行无操作。
+  Widget _opsCell(EgColors c, String ip, {required bool muted}) {
+    final t = (String k) => app.langs.t(k);
+    final inThisCall = app.inCall && app.callPeerIP == ip;
+    final canAct = ip.isNotEmpty && ip != (app.selfIp ?? '');
+    final name = app.peerLabel(ip);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _seatButton(
+            c,
+            inThisCall ? t('call.hangup') : t('room.call'),
+            inThisCall ? Symbols.call_end_rounded : Symbols.phone_rounded,
+            enabled: canAct && (!app.callBusy || inThisCall),
+            active: inThisCall,
+            onTap: () => inThisCall ? app.hangupCall() : app.inviteCall(ip),
+          ),
+          if (canAct && hosting) ...[
+            const SizedBox(width: 6),
+            _seatButton(
+              c,
+              muted ? t('room.unmute') : t('room.mute'),
+              Symbols.mic_off_rounded,
+              enabled: true,
+              active: muted,
+              onTap: () => app.setMemberMuted(ip, !muted),
+            ),
+            const SizedBox(width: 6),
+            Builder(
+              builder: (context) => _seatButton(
+                c,
+                t('room.kick'),
+                Symbols.person_remove_rounded,
+                enabled: true,
+                active: false,
+                onTap: () => _confirmKick(context, c, ip, name),
+              ),
+            ),
+          ] else if (canAct) ...[
+            const SizedBox(width: 6),
+            _seatButton(
+              c,
+              app.isBlocked(ip) ? t('room.unblock') : t('room.block'),
+              Symbols.block_rounded,
+              enabled: true,
+              active: app.isBlocked(ip),
+              onTap: () => app.toggleBlock(ip),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -605,7 +684,7 @@ class _MembersTable extends StatelessWidget {
           Text(ip.isEmpty ? '—' : ip, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
           _latencyCell(c, app.latencies[ip]),
-          _callCell(c, ip),
+          _opsCell(c, ip, muted: m['muted'] == true),
         ]);
       }
     } else {
@@ -620,7 +699,7 @@ class _MembersTable extends StatelessWidget {
             Text(ip, style: egMono(c, size: 12.5, color: c.muted)),
             Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
             _latencyCell(c, app.latencies[ip]),
-            _callCell(c, ip),
+            _opsCell(c, ip, muted: r['muted'] == true),
           ]);
         }
       } else {
@@ -629,19 +708,18 @@ class _MembersTable extends StatelessWidget {
           Text(app.hostAddr, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
           _latencyCell(c, app.latencies[app.hostAddr]),
-          _callCell(c, app.hostAddr),
+          _opsCell(c, app.hostAddr, muted: false),
         ]);
       }
     }
 
     return EgTable(
-      headers: [t('th.player'), t('th.addr'), t('th.link'), t('th.ping'), t('room.call')],
+      headers: [t('th.player'), t('th.addr'), t('th.link'), t('th.ping'), t('room.ops')],
       rows: rows,
-      flexes: const [4, 3, 2, 2, 1],
+      flexes: const [4, 3, 2, 2, 2],
     );
   }
 }
-
 // 联机三步:展开后逐条上浮。
 class _GuideSteps extends StatelessWidget {
   final AppState app;

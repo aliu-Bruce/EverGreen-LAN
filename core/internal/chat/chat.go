@@ -54,8 +54,9 @@ type CallSignal struct {
 
 // RosterMember 是名册里的一员(主机推送给成员的全员名单)。
 type RosterMember struct {
-	IP   string
-	Name string
+	IP    string
+	Name  string
+	Muted bool
 }
 
 // Event 是聊天管理器的输出事件,Kind 为 msg / call / roster。
@@ -77,8 +78,9 @@ type Manager struct {
 
 	mu        sync.Mutex
 	peers     map[string]stream.Stream
-	peerNames map[string]string // 成员 IP → 显示名(从握手与消息信封学习)
-	writeMu   sync.Mutex        // 串行化各流的整行写入,防多协程交错
+	peerNames map[string]string    // 成员 IP → 显示名(从握手与消息信封学习)
+	filter    func(ip string) bool // 非 nil 时丢弃被过滤成员发来的消息/信令(禁言)
+	writeMu   sync.Mutex           // 串行化各流的整行写入,防多协程交错
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -130,11 +132,16 @@ func (m *Manager) noteName(ip, name string) {
 func (m *Manager) rosterMembers() []RosterMember {
 	out := []RosterMember{{IP: m.self.String(), Name: m.nameFn()}}
 	m.mu.Lock()
+	ips := make([]string, 0, len(m.peers))
+	names := make(map[string]string, len(m.peers))
 	for ip := range m.peers {
-		name := m.peerNames[ip]
-		out = append(out, RosterMember{IP: ip, Name: name})
+		ips = append(ips, ip)
+		names[ip] = m.peerNames[ip]
 	}
 	m.mu.Unlock()
+	for _, ip := range ips {
+		out = append(out, RosterMember{IP: ip, Name: names[ip], Muted: m.filtered(ip)})
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
 	return out
 }
@@ -142,7 +149,7 @@ func (m *Manager) rosterMembers() []RosterMember {
 func (m *Manager) sendRosterTo(st stream.Stream) {
 	members := make([]wireRosterMember, 0)
 	for _, r := range m.rosterMembers() {
-		members = append(members, wireRosterMember{IP: r.IP, Name: r.Name})
+		members = append(members, wireRosterMember{IP: r.IP, Name: r.Name, Muted: r.Muted})
 	}
 	_ = m.writeLine(st, wireRoster{T: "roster", Members: members})
 }
@@ -162,6 +169,32 @@ func (m *Manager) broadcastRoster(exceptIP string) {
 	for _, st := range targets {
 		m.sendRosterTo(st)
 	}
+}
+
+// SetFilter 设置成员过滤器(禁言名单):被过滤成员的消息与信令在主机侧直接丢弃。
+func (m *Manager) SetFilter(fn func(ip string) bool) {
+	m.mu.Lock()
+	m.filter = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) filtered(ip string) bool {
+	m.mu.Lock()
+	fn := m.filter
+	m.mu.Unlock()
+	return fn != nil && fn(ip)
+}
+
+// ClosePeer 关闭与指定成员的流(踢人时用;读循环退出后名册自动广播更新)。
+func (m *Manager) ClosePeer(ip string) {
+	if st, ok := m.peerStream(ip); ok {
+		_ = st.Close()
+	}
+}
+
+// BroadcastRoster 把当前名册推给全部已连成员(禁言状态变化后刷新成员侧显示)。
+func (m *Manager) BroadcastRoster() {
+	m.broadcastRoster("")
 }
 
 // ConnectHub 成员入房后主动连上主机,主机之后才能把消息与呼叫送达本端。
@@ -353,6 +386,9 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 	}
 	switch head.T {
 	case "msg":
+		if m.isHost && m.filtered(peerIP) {
+			return // 禁言成员的消息不转发、不上屏
+		}
 		var w wireMsg
 		if err := json.Unmarshal(line, &w); err != nil {
 			return
@@ -372,6 +408,9 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 		}
 		m.emit(Event{Kind: "msg", Msg: msg})
 	case "call":
+		if m.isHost && m.filtered(peerIP) {
+			return // 禁言成员的呼叫信令同样丢弃
+		}
 		var w wireCall
 		if err := json.Unmarshal(line, &w); err != nil {
 			return
@@ -393,7 +432,7 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 		}
 		members := make([]RosterMember, 0, len(w.Members))
 		for _, r := range w.Members {
-			members = append(members, RosterMember{IP: r.IP, Name: r.Name})
+			members = append(members, RosterMember{IP: r.IP, Name: r.Name, Muted: r.Muted})
 			m.noteName(r.IP, r.Name)
 		}
 		m.emit(Event{Kind: "roster", Roster: members})
@@ -407,8 +446,9 @@ type wireHello struct {
 }
 
 type wireRosterMember struct {
-	IP   string `json:"ip"`
-	Name string `json:"name"`
+	IP    string `json:"ip"`
+	Name  string `json:"name"`
+	Muted bool   `json:"muted"`
 }
 
 type wireRoster struct {

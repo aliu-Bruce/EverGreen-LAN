@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -28,6 +29,7 @@ const (
 	readyMagic  = "EGLANR1" // 成员 → 主机(加密):入房证明,凭房间码才造得出
 	assignMagic = "EGLANA1" // 主机 → 成员(加密):分配的隧道地址
 	leaveMagic  = "EGLANE1" // 成员 → 主机(加密):离房,撤销已分配的地址与名册记录
+	kickMagic   = "EGLANK1" // 主机 → 成员(加密):被房主移出房间,成员据此收尾退出
 	// 延迟探测与语音帧同为加密短帧;ping/pong 长度固定 19 字节(< 最小 IP 包),
 	// 语音帧带独立魔数前缀,在 IP 转发之前识别。
 	pingMagic  = "EGLANQ1" // 探测请求:nonce(8) + 目标隧道地址(4,零地址=探测主机自身)
@@ -43,10 +45,14 @@ const (
 
 // MemberInfo 是在房成员的对外快照,供界面与日志展示;JSON 名即为协议字段。
 type MemberInfo struct {
-	Name string `json:"name"`
-	IP   string `json:"ip"`
-	Pub  string `json:"pub"`
+	Name  string `json:"name"`
+	IP    string `json:"ip"`
+	Pub   string `json:"pub"`
+	Muted bool   `json:"muted"`
 }
+
+// ErrKicked 表示成员已被房主移出房间(Guest.Recv 收到踢出帧后返回)。
+var ErrKicked = errors.New("mesh: 已被房主移出房间")
 
 // clipName 截断超长名字并保持 UTF-8 完整。
 func clipName(name string) string {
@@ -235,6 +241,9 @@ func (g *Guest) Recv() ([]byte, error) {
 		if isAssign(payload) {
 			continue // 主机对重连的幂等重发,首帧分配在握手内已消费
 		}
+		if isKick(payload) {
+			return nil, ErrKicked
+		}
 		if nonce, targetIP, ok := parsePing(payload, pingMagic); ok {
 			// 主机转来的探测:目标是本机才回音。
 			if targetIP.Equal(g.selfNet.IP) {
@@ -407,6 +416,10 @@ func isLeave(payload []byte) bool {
 	return len(payload) == len(leaveMagic) && string(payload) == leaveMagic
 }
 
+func isKick(payload []byte) bool {
+	return len(payload) == len(kickMagic) && string(payload) == kickMagic
+}
+
 // packPing 打包探测帧(请求/回音共用形状):魔数 + 8 字节 nonce + 地址(空地址填零)。
 func packPing(magic string, nonce [8]byte, ip net.IP) []byte {
 	p := make([]byte, 0, len(magic)+12)
@@ -527,6 +540,7 @@ type Host struct {
 
 	voiceMu    sync.RWMutex
 	voicePairs map[string]string // 成员 IP ↔ 通话对方 IP(主机 IP 表示与主机通话)
+	mutedPeers map[string]bool   // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
 	voiceSink  func(fromIP string, seq uint16, audio []byte)
 }
 
@@ -561,6 +575,7 @@ func NewHostOn(pc *net.UDPConn, psk []byte, id *crypto.Identity, name, cidr stri
 		probes:     map[[8]byte]chan struct{}{},
 		relays:     map[[8]byte]string{},
 		voicePairs: map[string]string{},
+		mutedPeers: map[string]bool{},
 		localOut:   make(chan []byte, 256),
 		done:       make(chan struct{}),
 	}
@@ -986,8 +1001,9 @@ func (h *Host) handleVoice(from *member, seq uint16, audio []byte) {
 	h.voiceMu.RLock()
 	partner, paired := h.voicePairs[senderIP]
 	sink := h.voiceSink
+	muted := h.mutedPeers[senderIP]
 	h.voiceMu.RUnlock()
-	if !paired {
+	if muted || !paired {
 		return
 	}
 	if partner == h.selfIP.String() {
@@ -1016,13 +1032,56 @@ func (h *Host) SendVoiceTo(peerIP string, seq uint16, audio []byte) error {
 	return nil
 }
 
+// SetMutedMember 设置成员禁言状态(语音在此丢弃;聊天由 chat 包按同一名单过滤)。
+func (h *Host) SetMutedMember(ip string, muted bool) {
+	h.voiceMu.Lock()
+	defer h.voiceMu.Unlock()
+	if h.mutedPeers == nil {
+		h.mutedPeers = map[string]bool{}
+	}
+	if muted {
+		h.mutedPeers[ip] = true
+	} else {
+		delete(h.mutedPeers, ip)
+	}
+}
+
+// IsMutedMember 报告成员是否被禁言。
+func (h *Host) IsMutedMember(ip string) bool {
+	h.voiceMu.RLock()
+	defer h.voiceMu.RUnlock()
+	return h.mutedPeers[ip]
+}
+
+// KickMember 把成员移出房间:先发踢出帧通知对方收尾,再撤销名册与地址。
+// 返回被踢成员的显示名(供界面事件使用)。
+func (h *Host) KickMember(ipStr string) (string, error) {
+	h.mu.RLock()
+	m := h.byIP[ipStr]
+	h.mu.RUnlock()
+	if m == nil {
+		return "", fmt.Errorf("mesh: 成员 %s 不在房中", ipStr)
+	}
+	h.rawSend(m, []byte(kickMagic))
+	name := m.name
+	h.removeMember(m)
+	return name, nil
+}
+
+// SetPSK 更换入房凭证(踢人后换码:已在房成员会话不受影响,新成员须持新码)。
+func (h *Host) SetPSK(psk []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.psk = append([]byte(nil), psk...)
+}
+
 // Members 返回在房成员快照,按隧道地址排序,供界面稳定展示。
 func (h *Host) Members() []MemberInfo {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	out := make([]MemberInfo, 0, len(h.byIP))
 	for _, m := range h.byIP {
-		out = append(out, MemberInfo{Name: m.name, IP: m.ip.String(), Pub: m.pub})
+		out = append(out, MemberInfo{Name: m.name, IP: m.ip.String(), Pub: m.pub, Muted: h.IsMutedMember(m.ip.String())})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].IP < out[j].IP
