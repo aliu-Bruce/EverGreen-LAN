@@ -90,7 +90,8 @@ void drag_data_received_cb(GtkWidget* widget, GdkDragContext* context, gint x,
 }
 
 void setup_file_drop(GtkWidget* widget) {
-  static const GtkTargetEntry targets[] = {{"text/uri-list", 0, 0}};
+  // GtkTargetEntry.target 是 gchar*:字面量需显式转换过 -Wwritable-strings。
+  static const GtkTargetEntry targets[] = {{const_cast<gchar*>("text/uri-list"), 0, 0}};
   gtk_drag_dest_set(widget, GTK_DEST_DEFAULT_ALL, targets, 1, GDK_ACTION_COPY);
   g_signal_connect(widget, "drag-data-received",
                    G_CALLBACK(drag_data_received_cb), nullptr);
