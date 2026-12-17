@@ -21,8 +21,12 @@ import 'widgets/title_bar.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final app = AppState();
-  // 先把偏好、语言包与核心桥就绪,再绘首帧:首帧即完整文案,不闪键名。
+  app.notifier = EgWindow.notify;
+  EgWindow.initNativeEvents();
+  EgWindow.onTrayVisibility = app.onTrayVisibilityChanged;
+  EgWindow.onFilesDropped = app.onFilesDropped;
   await app.init();
+  unawaited(EgWindow.setCloseToTray(app.prefs.closeToTray));
   runApp(EgApp(app: app));
 }
 
@@ -148,6 +152,7 @@ class _ShellState extends State<Shell> {
     final name = (app.callPeerName != null && app.callPeerName!.isNotEmpty)
         ? app.callPeerName!
         : app.callPeerIP!;
+    unawaited(EgWindow.notify(t('call.incoming', {'name': name}), app.callPeerIP ?? ''));
     showDialog<void>(
       context: context,
       barrierDismissible: false,

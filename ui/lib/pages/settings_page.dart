@@ -1,5 +1,7 @@
 // 设置页:外观(纵向编辑主色/字体/字号/圆角)+身份、权限、网络、关于。
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +15,7 @@ import '../theme.dart';
 import '../widgets/eg.dart';
 import '../widgets/fx.dart';
 import '../widgets/symbols.dart';
+import '../widgets/title_bar.dart';
 
 class _HsvColorS {
   final double h, s, v;
@@ -95,6 +98,11 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _stunError;
   String? _stunResult;
 
+  bool _diagRunning = false;
+  Map<String, dynamic>? _diag;
+  List<Map<String, dynamic>> _inDevs = [];
+  List<Map<String, dynamic>> _outDevs = [];
+
   @override
   void initState() {
     super.initState();
@@ -104,6 +112,101 @@ class _SettingsPageState extends State<SettingsPage> {
     _mtu.text = '${app.prefs.mtu}';
     _stun.text = app.prefs.stun;
     _syncAppearance(app.appearance);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadDevices(app));
+  }
+
+  Future<void> _loadDevices(AppState app) async {
+    try {
+      final ack = await app.bridge.request({'op': 'audio-devices'}, timeout: const Duration(seconds: 5));
+      if (!mounted) return;
+      setState(() {
+        _inDevs = ((ack['ins'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
+        _outDevs = ((ack['outs'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
+      });
+    } catch (_) {}
+  }
+
+  void _snack(String message) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+      content: Text(message),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 3),
+    ));
+  }
+
+  Future<void> _runDiagnostics(AppState app) async {
+    if (_diagRunning) return;
+    setState(() => _diagRunning = true);
+    try {
+      final ack = await app.bridge.request(
+        {'op': 'diagnostics', 'server': app.prefs.stun},
+        timeout: const Duration(seconds: 40),
+      );
+      if (mounted) setState(() => _diag = (ack['diag'] as Map<String, dynamic>?) ?? {});
+    } catch (_) {
+      if (mounted) setState(() => _diag = {});
+    } finally {
+      if (mounted) setState(() => _diagRunning = false);
+    }
+  }
+
+  Future<void> _checkUpdate(AppState app) async {
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    String? latest, url, body;
+    try {
+      final client = HttpClient();
+      client.connectionTimeout = const Duration(seconds: 10);
+      final req = await client.getUrl(
+        Uri.parse('https://api.github.com/repos/aliu-Bruce/EverGreen-LAN/releases/latest'),
+      );
+      req.headers.set('User-Agent', 'EverGreen-LAN');
+      final res = await req.close();
+      final text = await res.transform(utf8.decoder).join();
+      client.close(force: true);
+      if (res.statusCode != 200) throw Exception('http ${res.statusCode}');
+      final obj = jsonDecode(text) as Map<String, dynamic>;
+      latest = obj['tag_name'] as String?;
+      url = obj['html_url'] as String?;
+      body = obj['body'] as String?;
+    } catch (_) {
+      if (mounted) _snack(t('update.failed'));
+      return;
+    }
+    if (!mounted) return;
+    if (latest == null) {
+      _snack(t('update.failed'));
+      return;
+    }
+    if (latest.replaceFirst('v', '') == '0.1.0') {
+      _snack(t('update.latest'));
+      return;
+    }
+    final c = Eg.of(context).c;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => EgSkinDialog(
+        title: t('update.available', {'version': latest!}),
+        child: SizedBox(
+          height: 300,
+          child: SingleChildScrollView(
+            child: SelectableText(body ?? '', style: egText(c, size: 12.5, color: c.muted, height: 1.6)),
+          ),
+        ),
+        actions: [
+          EgButton(label: t('btn.close'), small: true, onPressed: () => Navigator.of(dialogContext).pop()),
+          EgButton(
+            label: t('set.checkUpdate'),
+            kind: EgBtnKind.primary,
+            small: true,
+            onPressed: () {
+              if (url != null && Platform.isWindows) {
+                unawaited(Process.start('rundll32', ['url.dll,FileProtocolHandler', url]));
+              }
+            },
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -468,7 +571,140 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ),
+
+        Sect(title: app.langs.t('set.general')),
+        EgPanel(
+          child: Column(
+            children: [
+              _Row(
+                title: app.langs.t('set.autoReconnect'),
+                ctl: EgSwitch(
+                  value: app.prefs.autoReconnect,
+                  onChanged: (v) {
+                    app.prefs.autoReconnect = v;
+                    unawaited(app.prefs.save());
+                    setState(() {});
+                  },
+                ),
+              ),
+              _Row(
+                title: app.langs.t('set.chatSave'),
+                ctl: EgSwitch(
+                  value: app.prefs.chatSave,
+                  onChanged: (v) {
+                    app.prefs.chatSave = v;
+                    unawaited(app.prefs.save());
+                    setState(() {});
+                  },
+                ),
+              ),
+              _Row(
+                title: app.langs.t('set.closeToTray'),
+                ctl: EgSwitch(
+                  value: app.prefs.closeToTray,
+                  onChanged: (v) {
+                    app.prefs.closeToTray = v;
+                    unawaited(app.prefs.save());
+                    unawaited(EgWindow.setCloseToTray(v));
+                    setState(() {});
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        Sect(title: app.langs.t('call.audio')),
+        EgPanel(
+          child: Column(
+            children: [
+              _Row(
+                title: app.langs.t('call.inputDevice'),
+                ctl: EgDropdown<int>(
+                  items: [
+                    (-1, app.langs.t('call.defaultDevice')),
+                    for (final d in _inDevs) (((d['id'] as num?) ?? -1).toInt(), (d['name'] as String?) ?? ''),
+                  ],
+                  value: _inDevs.any((d) => ((d['id'] as num?) ?? -1).toInt() == app.prefs.audioInId) ? app.prefs.audioInId : -1,
+                  onChanged: (v) {
+                    app.prefs.audioInId = v;
+                    unawaited(app.prefs.save());
+                    setState(() {});
+                  },
+                ),
+              ),
+              _Row(
+                title: app.langs.t('call.outputDevice'),
+                ctl: EgDropdown<int>(
+                  items: [
+                    (-1, app.langs.t('call.defaultDevice')),
+                    for (final d in _outDevs) (((d['id'] as num?) ?? -1).toInt(), (d['name'] as String?) ?? ''),
+                  ],
+                  value: _outDevs.any((d) => ((d['id'] as num?) ?? -1).toInt() == app.prefs.audioOutId) ? app.prefs.audioOutId : -1,
+                  onChanged: (v) {
+                    app.prefs.audioOutId = v;
+                    unawaited(app.prefs.save());
+                    setState(() {});
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        Sect(title: app.langs.t('set.diagnostics')),
+        EgPanel(
+          child: Column(
+            children: [
+              _Row(
+                title: app.langs.t('set.diagnostics'),
+                hint: app.langs.t('set.diagnosticsHint'),
+                ctl: EgButton(
+                  label: _diagRunning ? app.langs.t('btn.probing') : app.langs.t('set.diagStart'),
+                  kind: EgBtnKind.primary,
+                  small: true,
+                  onPressed: _diagRunning ? null : () => _runDiagnostics(app),
+                ),
+              ),
+              if (_diag != null) ...[
+                _diagRow(app, c, app.langs.t('set.perm'), _diag!['admin'] == true, ''),
+                _diagRow(app, c, app.langs.t('diag.bind'), _diag!['bindOk'] == true, ''),
+                _diagRow(
+                  app,
+                  c,
+                  app.langs.t('diag.stun'),
+                  _diag!['stunOk'] == true,
+                  '${_diag!['stunAddr'] ?? ''} · ${_diag!['stunMs'] ?? 0}ms',
+                ),
+                for (final m in ((_diag!['members'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>())
+                  _diagRow(
+                    app,
+                    c,
+                    '${m['name'] ?? m['ip'] ?? ''}',
+                    ((m['loss'] as num?) ?? 100) == 0,
+                    '${m['ms'] ?? '—'}ms · ${app.langs.t('diag.loss')} ${m['loss'] ?? '—'}%',
+                  ),
+              ],
+              _Row(
+                title: app.langs.t('set.checkUpdate'),
+                ctl: EgButton(
+                  label: app.langs.t('set.checkUpdate'),
+                  small: true,
+                  onPressed: () => _checkUpdate(app),
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
+    );
+  }
+
+  Widget _diagRow(AppState app, EgColors c, String label, bool ok, String detail) {
+    return _Row(
+      title: label,
+      hint: detail.isEmpty ? null : detail,
+      ctl: EgTag(ok ? app.langs.t('diag.ok') : app.langs.t('diag.fail'), color: ok ? c.acc : c.bad),
     );
   }
 

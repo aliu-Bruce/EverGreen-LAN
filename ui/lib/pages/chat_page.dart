@@ -1,5 +1,7 @@
 // 聊天页:群聊与私聊同一入口,文件直接在对话里收发(QQ 式)。
 // 目标下拉切会话:全部成员 = 群聊;选某成员 = 与他私聊(含文件往来)。
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_state.dart';
@@ -18,7 +20,11 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _ctrl = TextEditingController();
+  final _searchCtrl = TextEditingController();
   String _toIP = '';
+  String _query = '';
+  bool _searchOpen = false;
+  Timer? _speakTimer;
   String? _busyFileId; // 正在选保存路径的报价(禁止重复点)
   AppState? _appRef;
 
@@ -33,12 +39,22 @@ class _ChatPageState extends State<ChatPage> {
       app.clearUnreadChat();
       app.refreshMembers();
     });
+    // 说话指示轮询:频道开启时每 400ms 拉一次发声列表。
+    _speakTimer = Timer.periodic(const Duration(milliseconds: 400), (_) {
+      final app = _appRef;
+      if (!mounted || app == null || !app.voiceChannel) return;
+      app.refreshSpeaking();
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _speakTimer?.cancel();
     _appRef?.chatPageActive = false;
+    _appRef?.chatDropTarget = '';
     _ctrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -134,6 +150,153 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Widget _headerSeat(EgColors c, IconData icon, String tip, {bool active = false, VoidCallback? onTap}) {
+    return Tooltip(
+      message: tip,
+      child: MouseRegion(
+        cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: EgSeat(
+            icon: icon,
+            size: 44,
+            iconSize: 22,
+            seatColor: active ? c.accDim : c.panel2,
+            iconColor: active ? c.acc : c.muted,
+            fill: active ? 1 : 0,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _confirmClearHistory(AppState app, EgColors c) {
+    final t = (String k) => app.langs.t(k);
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => EgSkinDialog(
+        title: t('chat.clearHistory'),
+        child: Text(t('chat.clearHistoryBody'), style: egText(c, size: 13, color: c.muted, height: 1.6)),
+        actions: [
+          EgButton(label: t('btn.close'), small: true, onPressed: () => Navigator.of(dialogContext).pop()),
+          EgButton(
+            label: t('chat.clearHistory'),
+            kind: EgBtnKind.danger,
+            small: true,
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              app.clearChatHistory();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmRecall(AppState app, EgColors c, ChatMessage m) {
+    final t = (String k) => app.langs.t(k);
+    if (DateTime.now().millisecondsSinceEpoch - m.ts > 120000) {
+      _showError(t('chat.recallExpired'));
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => EgSkinDialog(
+        title: t('chat.recall'),
+        child: Text(m.text, style: egText(c, size: 13, color: c.text, height: 1.6)),
+        actions: [
+          EgButton(label: t('btn.close'), small: true, onPressed: () => Navigator.of(dialogContext).pop()),
+          EgButton(
+            label: t('chat.recall'),
+            kind: EgBtnKind.primary,
+            small: true,
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              app.recallMessage(m);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 群语音频道条:加入/离开 + 成员筹码(说话亮点)。
+  Widget _channelBar(AppState app, EgColors c) {
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    final inChan = app.voiceChannel;
+    final members = app.voiceMembers.toList()..sort();
+    return EgPanel(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                EgSeat(
+                  icon: Symbols.mic_rounded,
+                  size: 38,
+                  iconSize: 20,
+                  seatColor: inChan ? c.accDim : c.panel2,
+                  iconColor: inChan ? c.acc : c.muted,
+                  fill: inChan ? 1 : 0,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(t('call.channel'), style: egText(c, size: 13.5, weight: FontWeight.w600)),
+                      Text(
+                        inChan ? '${members.length}' : t('call.channelJoin'),
+                        style: egText(c, size: 11.5, color: c.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                EgButton(
+                  label: inChan ? t('call.channelLeave') : t('call.channelJoin'),
+                  kind: inChan ? EgBtnKind.danger : EgBtnKind.primary,
+                  small: true,
+                  onPressed: app.toggleVoiceChannel,
+                ),
+              ],
+            ),
+            if (inChan && members.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final ip in members)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(99)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: app.speakingIPs.contains(ip) ? c.acc : c.faint,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(app.peerLabel(ip), style: egText(c, size: 11.5, color: c.muted)),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showError(String message) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
       content: Text(message),
@@ -149,8 +312,14 @@ class _ChatPageState extends State<ChatPage> {
     final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
     final targets = _targets(app);
     final effectiveTo = targets.any((e) => e.$1 == _toIP) ? _toIP : '';
+    app.chatDropTarget = effectiveTo; // 同步给拖拽投递(文件拖到窗口发给此会话)
     final selfIp = app.selfIp ?? '';
-    final messages = app.chatMessages.where((m) => _visible(m, selfIp, effectiveTo)).toList();
+    final q = _query.trim().toLowerCase();
+    final messages = app.chatMessages.where((m) {
+      if (!_visible(m, selfIp, effectiveTo)) return false;
+      if (q.isEmpty) return true;
+      return m.text.toLowerCase().contains(q) || m.fileName.toLowerCase().contains(q);
+    }).toList();
     final inThisCall = app.inCall && app.callPeerIP == effectiveTo;
 
     return StaggerIn(
@@ -189,8 +358,28 @@ class _ChatPageState extends State<ChatPage> {
                 ),
               ),
             ],
+            if (app.inRoom) ...[
+              const SizedBox(width: 10),
+              _headerSeat(c, Symbols.search_rounded, t('chat.search'), active: _searchOpen, onTap: () => setState(() => _searchOpen = !_searchOpen)),
+              const SizedBox(width: 10),
+              _headerSeat(c, Symbols.delete_sweep_rounded, t('chat.clearHistory'), onTap: () => _confirmClearHistory(app, c)),
+            ],
           ],
         ),
+        if (_searchOpen && app.inRoom)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: EgInput(
+              controller: _searchCtrl,
+              width: 280,
+              hint: t('chat.search'),
+              onChanged: (v) => setState(() => _query = v),
+            ),
+          ),
+        if (app.inRoom) ...[
+          const SizedBox(height: 14),
+          _channelBar(app, c),
+        ],
         const SizedBox(height: 18),
         if (!app.inRoom)
           EgEmptyHero(
@@ -255,9 +444,21 @@ class _ChatPageState extends State<ChatPage> {
     final mine = m.fromIP == (app.selfIp ?? '');
     final fg = mine ? c.accInk : c.text;
     final name = m.fromName.isNotEmpty ? m.fromName : app.peerLabel(m.fromIP);
+    if (m.recalled) {
+      return Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(18)),
+          child: Text(t('chat.recalled'), style: egText(c, size: 12, color: c.faint).copyWith(fontStyle: FontStyle.italic)),
+        ),
+      );
+    }
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
+      child: GestureDetector(
+        onLongPress: mine ? () => _confirmRecall(app, c, m) : null,
+        child: Container(
         constraints: const BoxConstraints(maxWidth: 560),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
@@ -277,6 +478,7 @@ class _ChatPageState extends State<ChatPage> {
             const SizedBox(height: 4),
             SelectableText(m.text, style: egText(c, size: 13, color: fg, height: 1.45)),
           ],
+        ),
         ),
       ),
     );

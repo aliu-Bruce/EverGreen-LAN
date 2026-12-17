@@ -41,15 +41,21 @@ class _RoomPageState extends State<RoomPage> {
       app.refreshMembers();
       unawaited(app.refreshLatencies());
     });
-    // 每秒走时:驱动通话时长显示;每 3 秒刷一次成员延迟。
+    // 每秒走时:驱动通话时长显示;每 3 秒刷成员延迟与待批准列表;频道时刷说话指示。
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       final app = AppState.of(context);
       _tickCount++;
       if (_tickCount % 3 == 0) {
         unawaited(app.refreshLatencies());
+        if (app.room == RoomState.hosting && app.requireApproval) {
+          unawaited(app.refreshApprovals());
+        }
       }
-      if (app.inCall) setState(() {});
+      if (app.voiceChannel) {
+        unawaited(app.refreshSpeaking());
+      }
+      if (app.inCall || app.voiceChannel) setState(() {});
     });
   }
 
@@ -178,6 +184,51 @@ class _RoomPageState extends State<RoomPage> {
             ),
           ),
           const SizedBox(height: 28),
+        ],
+
+        if (hosting && app.pendingApprovals.isNotEmpty) ...[
+          Sect(title: app.langs.t('room.approvals')),
+          EgPanel(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+              child: Column(
+                children: [
+                  for (final p in app.pendingApprovals)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        children: [
+                          EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: c.muted),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text((p['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis),
+                                Text((p['pub'] as String?) ?? '', style: egMono(c, size: 10.5, color: c.faint), overflow: TextOverflow.ellipsis),
+                              ],
+                            ),
+                          ),
+                          EgButton(
+                            label: app.langs.t('call.reject'),
+                            kind: EgBtnKind.danger,
+                            small: true,
+                            onPressed: () => app.approveJoin((p['pub'] as String?) ?? '', false),
+                          ),
+                          const SizedBox(width: 8),
+                          EgButton(
+                            label: app.langs.t('room.approve'),
+                            kind: EgBtnKind.primary,
+                            small: true,
+                            onPressed: () => app.approveJoin((p['pub'] as String?) ?? '', true),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
         ],
 
         Sect(title: app.langs.t('room.members'), sub: app.langs.t('room.membersOnline', {'n': '$n'})),
@@ -396,6 +447,15 @@ class _SharePanel extends StatelessWidget {
               ],
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Row(
+              children: [
+                Expanded(child: Text(t('room.requireApproval'), style: egText(c, size: 12.5, color: c.muted))),
+                EgSwitch(value: app.requireApproval, onChanged: app.setRequireApproval),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -536,9 +596,18 @@ class _MembersTable extends StatelessWidget {
   final bool hosting;
   const _MembersTable({required this.app, required this.hosting});
 
-  Widget _latencyCell(EgColors c, int? ms) {
+  Widget _latencyCell(EgColors c, int? ms, [List<int> hist = const []]) {
     final color = ms == null ? c.muted : (ms < 50 ? c.acc : (ms < 150 ? c.warn : c.bad));
-    return Text(ms == null ? '—' : '$ms ms', style: egMono(c, size: 12.5, color: color));
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(ms == null ? '—' : '$ms ms', style: egMono(c, size: 12.5, color: color)),
+        if (hist.length >= 2) ...[
+          const SizedBox(width: 8),
+          SizedBox(width: 44, height: 14, child: CustomPaint(painter: _SparkPainter(hist, color))),
+        ],
+      ],
+    );
   }
 
   Widget _seatButton(EgColors c, String tip, IconData icon, {required bool enabled, required bool active, required VoidCallback? onTap}) {
@@ -671,7 +740,7 @@ class _MembersTable extends StatelessWidget {
         ),
         Text(app.selfIp ?? '—', style: egMono(c, size: 12.5, color: c.muted)),
         Text('—', style: egMono(c, size: 12.5, color: c.muted)),
-        _latencyCell(c, hosting ? null : app.latencies[app.hostAddr]),
+        _latencyCell(c, hosting ? null : app.latencies[app.hostAddr], app.latencyHistory[app.hostAddr] ?? const []),
         const SizedBox.shrink(),
       ],
     ];
@@ -680,10 +749,10 @@ class _MembersTable extends StatelessWidget {
       for (final m in app.members) {
         final ip = (m['ip'] as String?) ?? '';
         rows.add([
-          Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: c.muted), const SizedBox(width: 10), Flexible(child: Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
+          Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(ip.isEmpty ? '—' : ip, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
-          _latencyCell(c, app.latencies[ip]),
+          _latencyCell(c, app.latencies[ip], app.latencyHistory[ip] ?? const []),
           _opsCell(c, ip, muted: m['muted'] == true),
         ]);
       }
@@ -695,10 +764,10 @@ class _MembersTable extends StatelessWidget {
         for (final r in others) {
           final ip = (r['ip'] as String?) ?? '';
           rows.add([
-            Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: c.muted), const SizedBox(width: 10), Flexible(child: Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
+            Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
             Text(ip, style: egMono(c, size: 12.5, color: c.muted)),
             Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
-            _latencyCell(c, app.latencies[ip]),
+            _latencyCell(c, app.latencies[ip], app.latencyHistory[ip] ?? const []),
             _opsCell(c, ip, muted: r['muted'] == true),
           ]);
         }
@@ -707,7 +776,7 @@ class _MembersTable extends StatelessWidget {
           Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.accDim, iconColor: c.acc, fill: 1), const SizedBox(width: 10), Flexible(child: Text(app.hostName ?? '—', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(app.hostAddr, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
-          _latencyCell(c, app.latencies[app.hostAddr]),
+          _latencyCell(c, app.latencies[app.hostAddr], app.latencyHistory[app.hostAddr] ?? const []),
           _opsCell(c, app.hostAddr, muted: false),
         ]);
       }
@@ -720,6 +789,45 @@ class _MembersTable extends StatelessWidget {
     );
   }
 }
+// 延迟火花线:最近若干次往返时延的折线(44x14)。
+class _SparkPainter extends CustomPainter {
+  final List<int> values;
+  final Color color;
+  const _SparkPainter(this.values, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.length < 2) return;
+    var lo = values.first, hi = values.first;
+    for (final v in values) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    final path = Path();
+    for (var i = 0; i < values.length; i++) {
+      final x = size.width * i / (values.length - 1);
+      final t = hi == lo ? 0.5 : (values[i] - lo) / (hi - lo);
+      final y = size.height - 2 - t * (size.height - 4);
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SparkPainter old) => old.values != values || old.color != color;
+}
+
 // 联机三步:展开后逐条上浮。
 class _GuideSteps extends StatelessWidget {
   final AppState app;

@@ -1,5 +1,6 @@
 // 应用状态机:偏好、语言、核心桥与房间状态集中于此,ChangeNotifier 通知界面。
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -7,6 +8,7 @@ import 'package:flutter/widgets.dart';
 
 import '../i18n.dart';
 import 'appearance.dart';
+import 'dpapi.dart';
 import 'ipc.dart';
 import 'prefs.dart';
 
@@ -72,6 +74,7 @@ class ChatMessage {
   int fileDone;
   String? filePath;
   String? fileError;
+  bool recalled;
 
   ChatMessage({
     required this.id,
@@ -88,6 +91,7 @@ class ChatMessage {
     this.fileDone = 0,
     this.filePath,
     this.fileError,
+    this.recalled = false,
   });
 }
 
@@ -133,6 +137,27 @@ class AppState extends ChangeNotifier {
   bool callMuted = false;
   DateTime? callStartedAt;
   bool _latencyRunning = false;
+
+  // 入房审批(房主侧):待批准请求与开关。
+  bool requireApproval = false;
+  List<Map<String, dynamic>> pendingApprovals = [];
+
+  // 群语音频道:本机是否在频道内、频道成员集合、最近发声者。
+  bool voiceChannel = false;
+  Set<String> voiceMembers = {};
+  Set<String> speakingIPs = {};
+
+  // 延迟历史( sparkline 用,最近 30 次成功测量的毫秒值)。
+  Map<String, List<int>> latencyHistory = {};
+
+  // 托盘与通知:窗口隐藏到托盘为 true;notifier 由外壳注入(系统气泡)。
+  bool trayHidden = false;
+  String chatDropTarget = ''; // 聊天页当前会话目标,拖拽文件发给它(空=群发)
+  void Function(String title, String body)? notifier;
+
+  String? _sessionSavedKey;
+  String? _historyRoomKey;
+  Timer? _histTimer;
 
   // 公网直连:开房后核心给出局域网地址;探测给出 NAT 映射地址。
   List<String> lanAddrs = [];
@@ -221,6 +246,10 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       });
       _requestInitial();
+      // 稍等片刻后按上次会话自动恢复(开关可在设置中关闭)。
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        if (!inRoom) _restoreSession();
+      });
     } catch (e) {
       bridgeProblem = e.toString();
     }
@@ -470,7 +499,7 @@ class AppState extends ChangeNotifier {
 
   // ---- 房间操作 ----
   // 开房间;返回 null 表示已进入 hosting,非 null 为错误原文(需要管理员等)。
-  Future<String?> createRoom() async {
+  Future<String?> createRoom({String? code}) async {
     if (room != RoomState.idle) return null;
     discoverError = null;
     _lastHostId = '';
@@ -480,6 +509,7 @@ class AppState extends ChangeNotifier {
         'name': prefs.name,
         'listen': prefs.port,
         'mtu': prefs.mtu,
+        if (code != null && code.isNotEmpty) 'code': code,
       }, timeout: const Duration(seconds: 30));
       _applyRoomFields(ack);
       notifyListeners();
@@ -548,6 +578,7 @@ class AppState extends ChangeNotifier {
       // stop 幂等;失败也按已离开处理,界面回主页。
     }
     discoverError = null;
+    _clearSavedSession(); // 主动离房不再自动恢复本次会话
     _setRoom(RoomState.idle);
     notifyListeners();
   }
@@ -700,6 +731,9 @@ class AppState extends ChangeNotifier {
           final ms = (ack['ms'] as num?)?.toInt();
           if (ms != null) {
             latencies[ip] = ms;
+            final hist = latencyHistory.putIfAbsent(ip, () => []);
+            hist.add(ms);
+            if (hist.length > 30) hist.removeRange(0, hist.length - 30);
           } else {
             latencies.remove(ip);
           }
@@ -737,7 +771,15 @@ class AppState extends ChangeNotifier {
     if (chatMessages.length > 300) {
       chatMessages.removeRange(0, chatMessages.length - 300);
     }
-    if (from != (selfIp ?? '') && !chatPageActive) unreadChat++;
+    if (from != (selfIp ?? '') && !chatPageActive) {
+      unreadChat++;
+      if (trayHidden) {
+        final who = (msg['peerName'] as String?) ?? '';
+        final text = (msg['text'] as String?) ?? '';
+        _notify(who.isEmpty ? from : who, text.length > 60 ? '${text.substring(0, 60)}…' : text);
+      }
+    }
+    _saveChatHistory();
   }
 
   void clearUnreadChat() {
@@ -793,7 +835,13 @@ class AppState extends ChangeNotifier {
       fileSize: fileSize,
       fileState: incoming ? 'awaiting' : 'active',
     ));
-    if (incoming && !chatPageActive) unreadChat++;
+    if (incoming && !chatPageActive) {
+      unreadChat++;
+      if (trayHidden) {
+        _notify(peerLabel(fromIP), fileName);
+      }
+    }
+    _saveChatHistory();
   }
 
   // 把传输进度/结果同步到对应的文件气泡上(群发时多条传输聚合到一条气泡)。
@@ -813,6 +861,7 @@ class AppState extends ChangeNotifier {
       if (path != null && path.isNotEmpty) m.filePath = path;
       if (error != null && error.isNotEmpty) m.fileError = error;
     }
+    _saveChatHistory();
   }
 
   // 聊天里发文件(单发):成功后在时间线里出现发送中的文件气泡。
@@ -909,13 +958,13 @@ class AppState extends ChangeNotifier {
   Future<void> inviteCall(String peerIP) async {
     if (!inRoom || peerIP.isEmpty || callBusy) return;
     try {
-      await bridge.request({'op': 'call-invite', 'peer': peerIP});
+      await bridge.request({'op': 'call-invite', 'peer': peerIP, 'inDev': prefs.audioInId, 'outDev': prefs.audioOutId});
     } catch (_) {}
   }
 
   Future<void> respondCall(bool accept) async {
     try {
-      await bridge.request({'op': 'call-respond', 'accept': accept});
+      await bridge.request({'op': 'call-respond', 'accept': accept, 'inDev': prefs.audioInId, 'outDev': prefs.audioOutId});
     } catch (_) {}
   }
 
@@ -970,6 +1019,282 @@ class AppState extends ChangeNotifier {
       callStartedAt = null;
       callMuted = false;
     }
+  }
+
+  // ---- 入房审批(房主侧) ----
+  Future<void> refreshApprovals() async {
+    if (room != RoomState.hosting) return;
+    try {
+      final ack = await bridge.request({'op': 'approvals'}, timeout: const Duration(seconds: 3));
+      pendingApprovals = ((ack['list'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
+      requireApproval = ack['requireApproval'] == true;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> setRequireApproval(bool v) async {
+    requireApproval = v;
+    notifyListeners();
+    try {
+      await bridge.request({'op': 'set-require-approval', 'enabled': v});
+    } catch (_) {}
+  }
+
+  Future<void> approveJoin(String pub, bool accept) async {
+    pendingApprovals.removeWhere((p) => p['pub'] == pub);
+    notifyListeners();
+    try {
+      await bridge.request({'op': 'approve-join', 'pub': pub, 'accept': accept});
+    } catch (_) {}
+    await refreshApprovals();
+  }
+
+  // ---- 群语音频道 ----
+  List<String> _channelPeers() {
+    final out = <String>[];
+    void add(String ip) {
+      if (ip.isNotEmpty && ip != (selfIp ?? '') && !out.contains(ip)) out.add(ip);
+    }
+
+    if (room == RoomState.hosting) {
+      for (final m in members) {
+        add((m['ip'] as String?) ?? '');
+      }
+    } else if (room == RoomState.joined) {
+      add(hostAddr);
+      for (final r in roster) {
+        add((r['ip'] as String?) ?? '');
+      }
+    }
+    return out;
+  }
+
+  Future<void> toggleVoiceChannel() async {
+    if (!inRoom) return;
+    final join = !voiceChannel;
+    if (join && callBusy) return;
+    try {
+      final ack = await bridge.request({
+        'op': 'voice-channel',
+        'join': join,
+        'peers': _channelPeers(),
+        'inDev': prefs.audioInId,
+        'outDev': prefs.audioOutId,
+      }, timeout: const Duration(seconds: 10));
+      voiceChannel = join;
+      final list = ack['members'];
+      if (list is List) {
+        voiceMembers = list.map((e) => e.toString()).toSet();
+      }
+      if (!join) voiceMembers = {};
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> refreshSpeaking() async {
+    if (!voiceChannel) return;
+    try {
+      final ack = await bridge.request({'op': 'voice-speaking'}, timeout: const Duration(seconds: 3));
+      final next = ((ack['speaking'] as List<dynamic>?) ?? []).map((e) => e.toString()).toSet();
+      if (next.length != speakingIPs.length || !next.containsAll(speakingIPs)) {
+        speakingIPs = next;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  // ---- 消息撤回 ----
+  Future<void> recallMessage(ChatMessage m) async {
+    if (!inRoom || m.fromIP != (selfIp ?? '')) return;
+    try {
+      await bridge.request({'op': 'chat-recall', 'msgId': m.id, 'to': m.toIP});
+    } catch (_) {}
+  }
+
+  void applyChatRecall(String id, String fromIP) {
+    for (final m in chatMessages) {
+      if (m.id == id && m.fromIP == fromIP) {
+        m.recalled = true;
+        _saveChatHistory();
+        return;
+      }
+    }
+  }
+
+  // ---- 会话保存与恢复(房间码经 DPAPI 保护后落盘) ----
+  String _roomCodeNorm() {
+    var norm = (code ?? '').replaceAll(' ', '');
+    if (norm.isEmpty && _lastJoinArgs != null) {
+      norm = ((_lastJoinArgs!['code'] as String?) ?? '').replaceAll(' ', '');
+    }
+    return norm;
+  }
+
+  void _maybeSaveSession() {
+    if (!inRoom || !prefs.autoReconnect) return;
+    final role = room == RoomState.hosting ? 'host' : 'guest';
+    final codeNorm = _roomCodeNorm();
+    if (codeNorm.isEmpty) return;
+    var peer = '';
+    if (role == 'guest') {
+      peer = (_lastJoinArgs?['peer'] as String?) ?? '';
+      if (peer.isEmpty) return;
+    }
+    final key = '$role|$codeNorm|$peer';
+    if (_sessionSavedKey == key) return;
+    _sessionSavedKey = key;
+    prefs.savedCode = dpapiProtect(codeNorm);
+    prefs.savedPeer = peer;
+    prefs.savedRole = role;
+    unawaited(prefs.save());
+  }
+
+  void _clearSavedSession() {
+    if (prefs.savedCode.isEmpty && prefs.savedPeer.isEmpty) return;
+    prefs.savedCode = '';
+    prefs.savedPeer = '';
+    prefs.savedRole = '';
+    _sessionSavedKey = null;
+    unawaited(prefs.save());
+  }
+
+  void _restoreSession() {
+    if (!prefs.autoReconnect || inRoom || room != RoomState.idle) return;
+    final restored = dpapiUnprotect(prefs.savedCode);
+    if (restored.isEmpty) return;
+    if (prefs.savedRole == 'guest') {
+      if (prefs.savedPeer.isEmpty) return;
+      unawaited(joinRoom(restored, prefs.savedPeer));
+    } else if (prefs.savedRole == 'host') {
+      unawaited(createRoom(code: restored));
+    }
+  }
+
+  // ---- 聊天记录(DPAPI 加密落盘,按房间码分文件) ----
+  String _fnvHex(String s) {
+    var h = 0x811c9dc5;
+    for (final c in s.codeUnits) {
+      h ^= c;
+      h = (h * 0x01000193) & 0xffffffff;
+    }
+    return h.toRadixString(16).padLeft(8, '0');
+  }
+
+  File? _historyFile(String codeNorm) {
+    final dir = prefs.dataDir;
+    if (dir == null || codeNorm.isEmpty) return null;
+    return File('$dir${Platform.pathSeparator}chat-history-${_fnvHex(codeNorm)}.dpapi');
+  }
+
+  void _loadChatHistory(String codeNorm) {
+    if (!prefs.chatSave || codeNorm.isEmpty) return;
+    final f = _historyFile(codeNorm);
+    if (f == null) return;
+    try {
+      if (!f.existsSync()) return;
+      final plain = dpapiUnprotect(f.readAsStringSync());
+      if (plain.isEmpty) return;
+      final list = jsonDecode(plain) as List<dynamic>;
+      final loaded = <ChatMessage>[];
+      for (final e in list) {
+        final m = e as Map<String, dynamic>;
+        final state = (m['fileState'] as String?) ?? '';
+        loaded.add(ChatMessage(
+          id: (m['id'] as String?) ?? '',
+          fromIP: (m['fromIP'] as String?) ?? '',
+          fromName: (m['fromName'] as String?) ?? '',
+          toIP: (m['toIP'] as String?) ?? '',
+          text: (m['text'] as String?) ?? '',
+          ts: (m['ts'] as num?)?.toInt() ?? 0,
+          isFile: m['isFile'] == true,
+          transferIds: ((m['transferIds'] as List<dynamic>?) ?? []).map((x) => x.toString()).toList(),
+          fileName: (m['fileName'] as String?) ?? '',
+          fileSize: (m['fileSize'] as num?)?.toInt() ?? 0,
+          fileState: state == 'awaiting' || state == 'active' ? 'failed' : state,
+          fileDone: (m['fileDone'] as num?)?.toInt() ?? 0,
+          filePath: m['filePath'] as String?,
+          fileError: m['fileError'] as String?,
+          recalled: m['recalled'] == true,
+        ));
+      }
+      if (loaded.isNotEmpty && chatMessages.isEmpty) {
+        chatMessages = loaded;
+      }
+    } catch (_) {}
+  }
+
+  void _saveChatHistory() {
+    if (!prefs.chatSave) return;
+    final codeNorm = _roomCodeNorm();
+    final f = _historyFile(codeNorm);
+    if (f == null) return;
+    _histTimer?.cancel();
+    _histTimer = Timer(const Duration(milliseconds: 600), () async {
+      try {
+        final data = jsonEncode([
+          for (final m in chatMessages)
+            {
+              'id': m.id,
+              'fromIP': m.fromIP,
+              'fromName': m.fromName,
+              'toIP': m.toIP,
+              'text': m.text,
+              'ts': m.ts,
+              'isFile': m.isFile,
+              'transferIds': m.transferIds,
+              'fileName': m.fileName,
+              'fileSize': m.fileSize,
+              'fileState': m.fileState,
+              'fileDone': m.fileDone,
+              'filePath': m.filePath,
+              'fileError': m.fileError,
+              'recalled': m.recalled,
+            },
+        ]);
+        await f.parent.create(recursive: true);
+        await f.writeAsString(dpapiProtect(data));
+      } catch (_) {}
+    });
+  }
+
+  void clearChatHistory() {
+    chatMessages = [];
+    _histTimer?.cancel();
+    try {
+      _historyFile(_roomCodeNorm())?.deleteSync();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  // ---- 托盘与拖拽(由外壳接线进来) ----
+  void onTrayVisibilityChanged(bool hidden) {
+    trayHidden = hidden;
+    notifyListeners();
+  }
+
+  void onFilesDropped(List<String> paths) {
+    if (!inRoom) return;
+    for (final p in paths) {
+      unawaited(_sendDroppedFile(p));
+    }
+  }
+
+  Future<void> _sendDroppedFile(String path) async {
+    try {
+      final st = await FileStat.stat(path);
+      if (st.type != FileSystemEntityType.file) return;
+    } catch (_) {
+      return;
+    }
+    if (chatDropTarget.isEmpty) {
+      await sendFileToAllChat(path);
+    } else {
+      await sendFileChat(path, toIP: chatDropTarget);
+    }
+  }
+
+  void _notify(String title, String body) {
+    notifier?.call(title, body);
   }
 
   TransferTask? _transferOf(String id) {
@@ -1115,6 +1440,7 @@ class AppState extends ChangeNotifier {
           final message = (msg['message'] as String?) ?? '';
           _setRoom(RoomState.idle);
           if (message.isNotEmpty) joinError = message;
+          if (message.contains('移出')) _clearSavedSession(); // 被踢出后不再自动重进
           reportPermissionError(message);
         } else if (name == 'discovered') {
           discovered = ((msg['rooms'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
@@ -1128,6 +1454,33 @@ class AppState extends ChangeNotifier {
           applyCallState(msg);
         } else if (name == 'roster') {
           roster = ((msg['list'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
+        } else if (name == 'join-request') {
+          final pub = (msg['pub'] as String?) ?? '';
+          if (pub.isNotEmpty && !pendingApprovals.any((p) => p['pub'] == pub)) {
+            pendingApprovals = [
+              ...pendingApprovals,
+              {'pub': pub, 'name': (msg['peerName'] as String?) ?? pub},
+            ];
+          }
+        } else if (name == 'members-changed') {
+          unawaited(refreshMembers());
+        } else if (name == 'voice-channel') {
+          final joinedIp = (msg['joined'] as String?) ?? '';
+          final leftIp = (msg['left'] as String?) ?? '';
+          final list = msg['members'];
+          if (list is List) {
+            voiceMembers = list.map((e) => e.toString()).toSet();
+          }
+          if (joinedIp.isNotEmpty) voiceMembers.add(joinedIp);
+          if (leftIp.isNotEmpty) voiceMembers.remove(leftIp);
+          if (joinedIp.isNotEmpty && joinedIp == (selfIp ?? '')) voiceChannel = true;
+          if (leftIp.isNotEmpty && leftIp == (selfIp ?? '')) {
+            voiceChannel = false;
+            voiceMembers = {};
+            speakingIPs = {};
+          }
+        } else if (name == 'chat-recall') {
+          applyChatRecall((msg['id'] as String?) ?? '', (msg['from'] as String?) ?? '');
         } else if (name == 'file-offer' || name == 'file-progress' || name == 'file-done') {
           _applyTransferEvent(name, msg);
         }
@@ -1162,6 +1515,14 @@ class AppState extends ChangeNotifier {
     if (lanField is List) {
       lanAddrs = lanField.whereType<String>().toList();
     }
+    if (inRoom) {
+      _maybeSaveSession();
+      final norm = _roomCodeNorm();
+      if (norm.isNotEmpty && _historyRoomKey != norm) {
+        _historyRoomKey = norm;
+        _loadChatHistory(norm);
+      }
+    }
   }
 
   void _setRoom(RoomState s) {
@@ -1175,6 +1536,13 @@ class AppState extends ChangeNotifier {
       chatMessages = [];
       unreadChat = 0;
       blockedIPs.clear();
+      pendingApprovals = [];
+      requireApproval = false;
+      voiceChannel = false;
+      voiceMembers = {};
+      speakingIPs = {};
+      latencyHistory = {};
+      _historyRoomKey = null;
       roster = [];
       latencies = {};
       callPhase = 'idle';

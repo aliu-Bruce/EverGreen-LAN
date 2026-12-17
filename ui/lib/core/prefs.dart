@@ -18,10 +18,21 @@ class Prefs {
   int mtu = 1400;
   String stun = defaultStun;
   bool onboarded = false;
+  bool autoReconnect = true; // 启动时恢复上次房间(见 AppState 会话恢复)
+  bool chatSave = true; // 聊天记录加密落盘保存
+  bool closeToTray = true; // 关闭窗口隐藏到托盘而非退出
+  int audioInId = -1; // 录音设备序号,-1 = 系统默认
+  int audioOutId = -1; // 放音设备序号,-1 = 系统默认
+  String savedCode = ''; // DPAPI 保护后的房间码(见 core/dpapi.dart)
+  String savedPeer = ''; // 成员侧:上次加入的房主地址 host:port
+  String savedRole = ''; // host / guest
   // 外观参数(主色/字体/字号/圆角);旧主题字段已废弃,启动后会被清理。
   Map<String, dynamic>? appearance;
 
   File? _file;
+
+  /// 应用数据目录(偏好文件所在目录);聊天记录等本地文件放这里。
+  String? get dataDir => _file?.parent.path;
 
   static File? _resolve() {
     final path = resolvePath(
@@ -71,6 +82,14 @@ class Prefs {
       final savedStun = (obj['stun'] as String?)?.trim() ?? '';
       stun = savedStun.isEmpty || savedStun == legacyStun ? defaultStun : savedStun;
       onboarded = obj['onboarded'] == true;
+      autoReconnect = obj['autoReconnect'] != false;
+      chatSave = obj['chatSave'] != false;
+      closeToTray = obj['closeToTray'] != false;
+      audioInId = (obj['audioInId'] as num?)?.toInt() ?? -1;
+      audioOutId = (obj['audioOutId'] as num?)?.toInt() ?? -1;
+      savedCode = (obj['savedCode'] as String?) ?? '';
+      savedPeer = (obj['savedPeer'] as String?) ?? '';
+      savedRole = (obj['savedRole'] as String?) ?? '';
       final a = obj['appearance'];
       appearance = a is Map ? Map<String, dynamic>.from(a) : null;
     } catch (_) {}
@@ -91,6 +110,14 @@ class Prefs {
         'mtu': mtu,
         'stun': stun,
         'onboarded': onboarded,
+        'autoReconnect': autoReconnect,
+        'chatSave': chatSave,
+        'closeToTray': closeToTray,
+        'audioInId': audioInId,
+        'audioOutId': audioOutId,
+        'savedCode': savedCode,
+        'savedPeer': savedPeer,
+        'savedRole': savedRole,
         if (appearance != null) 'appearance': appearance,
       }));
     } catch (_) {}

@@ -6,6 +6,8 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <shellapi.h>
+
 #include <memory>
 
 #include "win32_window.h"
@@ -29,6 +31,16 @@ class FlutterWindow : public Win32Window {
   // buttons, dragging and resizing are all initiated from the Dart side.
   void SetupWindowChannel();
 
+  // Tray icon lifecycle: created lazily when the window hides to tray.
+  void EnsureTrayIcon();
+  void RemoveTrayIcon();
+  void ShowBalloon(const std::string& title, const std::string& body);
+  void HideToTray();
+  void RestoreFromTray();
+  void ShowTrayMenu();
+  void NotifyVisibility(bool hidden);
+  void HandleDropFiles(HDROP drop);
+
   // The project to run.
   flutter::DartProject project_;
 
@@ -37,6 +49,11 @@ class FlutterWindow : public Win32Window {
 
   // eglan/window channel; released together with, and before, the engine.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
+
+  NOTIFYICONDATAW tray_data_{};
+  bool tray_added_ = false;
+  bool close_to_tray_ = true;
+  bool force_quit_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

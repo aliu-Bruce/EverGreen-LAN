@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/app_state.dart';
 import '../theme.dart';
 import 'symbols.dart';
 
@@ -64,6 +65,43 @@ class EgWindow {
   /// 边框会露出系统底色,同步之后这些缝隙与页面连成一片。
   static Future<void> setBackdrop(Color color) =>
       _send('setBackdrop', color.toARGB32());
+
+  /// 原生 → Dart 事件回调:窗口隐藏到托盘/从托盘恢复。
+  static void Function(bool hidden)? onTrayVisibility;
+
+  /// 原生 → Dart 事件回调:用户把文件拖到窗口上松手。
+  static void Function(List<String> paths)? onFilesDropped;
+
+  /// 注册原生侧事件回调(应用启动时调用一次)。
+  static void initNativeEvents() {
+    _channel.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'trayVisibilityChanged':
+          onTrayVisibility?.call(call.arguments == true);
+        case 'filesDropped':
+          final args = call.arguments;
+          if (args is List) {
+            onFilesDropped?.call(args.map((e) => e.toString()).toList());
+          }
+      }
+    });
+  }
+
+  /// 关闭窗口时隐藏到托盘(由设置项驱动;false 时关闭即退出)。
+  static Future<void> setCloseToTray(bool v) => _send('setCloseToTray', v);
+
+  /// 隐藏窗口到托盘(主窗口保持运行,托盘图标出现)。
+  static Future<void> hideToTray() => _send('hideToTray');
+
+  /// 从托盘恢复主窗口。
+  static Future<void> showWindow() => _send('showWindow');
+
+  /// 无条件退出应用(绕过托盘隐藏)。
+  static Future<void> quitApp() => _send('quit');
+
+  /// 系统通知气泡(托盘图标上)。
+  static Future<void> notify(String title, String body) =>
+      _send('notify', {'title': title, 'body': body});
 }
 
 /// 自绘标题栏:左边是标题与整片拖动区,右边是三个窗口按钮。
@@ -114,6 +152,7 @@ class _EgTitleBarState extends State<EgTitleBar> {
   @override
   Widget build(BuildContext context) {
     final c = Eg.of(context).c;
+    final app = AppState.of(context);
     return Container(
       height: EgWindow.titleBarHeight,
       padding: EdgeInsets.only(top: EgWindow.reservedTopInset),
@@ -158,7 +197,12 @@ class _EgTitleBarState extends State<EgTitleBar> {
                   icon: _maximized ? Symbols.filter_none_rounded : Symbols.crop_square_rounded,
                   onPress: EgWindow.maximizeToggle,
                 ),
-                _TitleButton(icon: Symbols.close_rounded, danger: true, onPress: EgWindow.close),
+                _TitleButton(
+                  icon: Symbols.close_rounded,
+                  danger: true,
+                  // 关闭按钮默认隐藏到托盘(设置可改为直接退出)。
+                  onPress: () => app.prefs.closeToTray ? EgWindow.hideToTray() : EgWindow.close(),
+                ),
               ],
             ),
           ),
