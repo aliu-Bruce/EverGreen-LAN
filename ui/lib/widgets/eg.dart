@@ -66,7 +66,7 @@ class _EgButtonState extends State<EgButton> with SingleTickerProviderStateMixin
           animation: _morph,
           builder: (context, _) {
             final t = _morph.value.clamp(0.0, 1.0);
-            final radius = 100.0 + (28.0 - 100.0) * t; // 药丸 → 大圆角矩形
+            final radius = (100.0 + (28.0 - 100.0) * t) * c.radiusScale; // 药丸 → 大圆角矩形,整体吃圆角缩放(0 时全直角)
             return Material(
               color: bg,
               shape: RoundedRectangleBorder(
@@ -119,7 +119,7 @@ class _EgSegState<T> extends State<EgSeg<T>> {
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: c.accDim,
-        borderRadius: BorderRadius.circular(100),
+        borderRadius: BorderRadius.circular(c.r(19)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -167,12 +167,12 @@ class _SegBtnState extends State<_SegBtn> {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
-        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(100)),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(c.r(19))),
         child: Material(
           color: Colors.transparent,
           child: InkWell(
             onTap: widget.onTap,
-            borderRadius: BorderRadius.circular(100),
+            borderRadius: BorderRadius.circular(c.r(19)),
             overlayColor: WidgetStateProperty.resolveWith(
               (states) => (selected ? c.accInk : c.text).withValues(alpha: states.contains(WidgetState.pressed) ? 0.12 : states.contains(WidgetState.hovered) ? 0.08 : 0),
             ),
@@ -284,7 +284,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
                     },
                     child: Material(
                   color: c.panel,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24), side: BorderSide(color: c.line2)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(c.r(24)), side: BorderSide(color: c.line2)),
                   elevation: 0,
                   shadowColor: Colors.transparent,
                   // 菜单宽度随内容伸缩:隧道地址这类长标签不换行也不截断。
@@ -293,7 +293,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
                       decoration: BoxDecoration(
                         // 填充色与外层 Material 同色:否则大阴影会透过透明容器把菜单内部染灰。
                         color: c.panel,
-                        borderRadius: BorderRadius.circular(24),
+                        borderRadius: BorderRadius.circular(c.r(24)),
                         boxShadow: c.bigShadow,
                       ),
                       padding: const EdgeInsets.all(6),
@@ -329,10 +329,10 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
         child: Material(
           key: _triggerKey,
           color: c.panel2,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(100), side: BorderSide(color: c.line2)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(c.r(18)), side: BorderSide(color: c.line2)),
           child: InkWell(
             onTap: _toggle,
-            borderRadius: BorderRadius.circular(100),
+            borderRadius: BorderRadius.circular(c.r(18)),
             overlayColor: WidgetStateProperty.resolveWith(
               (states) => c.text.withValues(alpha: states.contains(WidgetState.pressed) ? 0.12 : states.contains(WidgetState.hovered) ? 0.08 : 0),
             ),
@@ -379,10 +379,10 @@ class _DdlOpt extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: selected ? c.accDim : Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(c.r(12)),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(c.r(12)),
         overlayColor: WidgetStateProperty.resolveWith(
           (states) => c.text.withValues(alpha: states.contains(WidgetState.pressed) ? 0.12 : states.contains(WidgetState.hovered) ? 0.08 : 0),
         ),
@@ -443,7 +443,7 @@ class _EgSwitchState extends State<EgSwitch> {
           decoration: BoxDecoration(
             color: on ? c.acc : c.panel2,
             border: Border.all(color: on ? c.acc : c.line2, width: 1.5),
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(c.r(16)),
           ),
           child: AnimatedAlign(
             duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
@@ -456,7 +456,7 @@ class _EgSwitchState extends State<EgSwitch> {
               width: _press ? 34 : 20,
               height: 20,
               alignment: Alignment.center,
-              decoration: BoxDecoration(color: on ? c.accInk : c.faint, borderRadius: BorderRadius.circular(999)),
+              decoration: BoxDecoration(color: on ? c.accInk : c.faint, borderRadius: BorderRadius.circular(c.r(10))),
               child: on
                   ? Icon(Symbols.check_rounded, size: 16, color: c.acc, fill: 1, weight: 700)
                   : null,
@@ -542,7 +542,7 @@ class EgChip extends StatelessWidget {
     final c = Eg.of(context).c;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(border: Border.all(color: c.line2), borderRadius: BorderRadius.circular(8)),
+      decoration: BoxDecoration(border: Border.all(color: c.line2), borderRadius: BorderRadius.circular(c.r(8))),
       child: Text(text, style: egMono(c, size: 11, color: c.faint)),
     );
   }
@@ -562,7 +562,7 @@ class EgTable extends StatelessWidget {
     return EgPanel(
       radius: 20,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular((20 * c.radiusScale).clamp(0.0, 999.0)),
+        borderRadius: BorderRadius.circular(c.r(20)),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -647,7 +647,7 @@ class EgCodeBlock extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
       decoration: BoxDecoration(
         color: c.panel,
-        borderRadius: BorderRadius.circular((28 * c.radiusScale).clamp(0.0, 999.0)),
+        borderRadius: BorderRadius.circular(c.r(28)),
       ),
       child: Row(
         children: [
@@ -752,7 +752,7 @@ class EgErrorTerm extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: c.badDim,
-        borderRadius: BorderRadius.circular((20 * c.radiusScale).clamp(0.0, 999.0)),
+        borderRadius: BorderRadius.circular(c.r(20)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -815,11 +815,11 @@ class EgInput extends StatelessWidget {
           filled: true,
           fillColor: c.panel2,
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(100),
+            borderRadius: BorderRadius.circular(c.r(18)),
             borderSide: BorderSide(color: c.line2),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(100),
+            borderRadius: BorderRadius.circular(c.r(18)),
             borderSide: BorderSide(color: c.acc, width: 1.5),
           ),
         ),
@@ -841,12 +841,12 @@ class EgSkinDialog extends StatelessWidget {
     final c = Eg.of(context).c;
     return Dialog(
       backgroundColor: c.panel,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(c.r(30))),
       child: Container(
         width: 420,
         padding: const EdgeInsets.all(28),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(30),
+          borderRadius: BorderRadius.circular(c.r(30)),
           boxShadow: c.bigShadow,
         ),
         child: Column(

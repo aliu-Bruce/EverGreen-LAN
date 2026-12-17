@@ -150,6 +150,11 @@ class EgColors {
     this.bold = false,
   });
 
+  // 角半径缩放:所有结构性圆角都应经此换算,设置里的圆角缩放才能全站生效。
+  // 药丸形控件传“半高”作基数(如 18),缩放 1 时即满圆、0 时即直角,中间连续变化。
+  double r(double base) => (base * radiusScale).clamp(0.0, 999.0);
+  BorderRadius br(double base) => BorderRadius.circular(r(base));
+
   // 把字体/缩放字段应用到新 EgColors(颜色保持)。
   EgColors withTypography({
     String? displayFamily,
@@ -578,7 +583,7 @@ ThemeData egTheme(EgColors c) {
     scrollbarTheme: ScrollbarThemeData(
       thickness: WidgetStateProperty.all(4),
       thumbColor: WidgetStateProperty.all(c.line2),
-      radius: Radius.circular(8 * c.radiusScale),
+      radius: Radius.circular(c.r(8)),
       crossAxisMargin: 3,
       mainAxisMargin: 4,
     ),
@@ -605,6 +610,6 @@ ThemeData egTheme(EgColors c) {
       labelLarge: egText(c, size: 13, weight: FontWeight.w600),
       titleLarge: egDisplay(c, size: 24),
     ),
-    dialogTheme: DialogThemeData(backgroundColor: c.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(32 * c.radiusScale))),
+    dialogTheme: DialogThemeData(backgroundColor: c.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(c.r(32)))),
   );
 }

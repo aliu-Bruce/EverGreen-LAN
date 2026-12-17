@@ -33,7 +33,7 @@ class _OnboardingState extends State<Onboarding> {
         decoration: BoxDecoration(
           color: c.panel,
           border: Border.all(color: c.line2),
-          borderRadius: BorderRadius.circular((32 * c.radiusScale).clamp(0.0, 999.0)),
+          borderRadius: BorderRadius.circular(c.r(32)),
           boxShadow: c.bigShadow,
         ),
         child: Column(
@@ -58,7 +58,7 @@ class _OnboardingState extends State<Onboarding> {
                       width: i == _step ? 20 : 7,
                       decoration: BoxDecoration(
                         color: i == _step ? c.acc : c.line2,
-                        borderRadius: BorderRadius.circular(999),
+                        borderRadius: BorderRadius.circular(c.r(3.5)),
                       ),
                     ),
                 ],
@@ -131,7 +131,7 @@ class _OnboardingState extends State<Onboarding> {
               decoration: BoxDecoration(
                 color: c.panel2,
                 border: Border.all(color: c.line),
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(c.r(24)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

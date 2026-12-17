@@ -341,7 +341,7 @@ class _RoomPageState extends State<RoomPage> {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(c.r(16)),
                 ),
                 child: EgQrView(matrix: matrix, size: 220),
               )

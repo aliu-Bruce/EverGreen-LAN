@@ -24,7 +24,7 @@ class HomePage extends StatelessWidget {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           margin: const EdgeInsets.only(bottom: 28),
-          decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(24)),
+          decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(c.r(24))),
           child: Row(
             children: [
               Text(app.langs.t('home.device'), style: egText(c, size: 13, weight: FontWeight.w600)),
@@ -89,7 +89,7 @@ class HomePage extends StatelessWidget {
               decoration: BoxDecoration(
                 color: c.badDim,
                 border: Border.all(color: c.bad),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(c.r(16)),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,

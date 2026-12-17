@@ -547,7 +547,7 @@ class EgSeat extends StatelessWidget {
       width: size,
       height: size,
       alignment: Alignment.center,
-      decoration: BoxDecoration(color: seatColor ?? c.accDim, borderRadius: BorderRadius.circular(size * 0.36)),
+      decoration: BoxDecoration(color: seatColor ?? c.accDim, borderRadius: BorderRadius.circular((size * 0.36 * c.radiusScale).clamp(0.0, size / 2))),
       child: Icon(icon, size: iconSize, color: iconColor ?? c.acc, fill: fill, weight: 600),
     );
   }
@@ -566,7 +566,7 @@ class EgEmptyHero extends StatelessWidget {
     final c = Eg.of(context).c;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 44),
-      decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(32)),
+      decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(c.r(32))),
       child: Column(
         children: [
           EgHeroIcon(icon: icon, shape: EgShapeKind.cookie9),

@@ -48,7 +48,7 @@ class _RainbowChipState extends State<_RainbowChip> {
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: InkWell(
-          borderRadius: BorderRadius.circular(30),
+          borderRadius: BorderRadius.circular(c.r(22)),
           onTap: widget.onTap,
           onTapDown: (_) => setState(() => _pressed = true),
           onTapUp: (_) => setState(() => _pressed = false),
@@ -59,7 +59,7 @@ class _RainbowChipState extends State<_RainbowChip> {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(widget.selected ? 14 : 30),
+              borderRadius: BorderRadius.circular(c.r(widget.selected ? 14 : 22)),
               color: widget.color,
               border: Border.all(color: widget.selected ? c.acc : c.line2, width: widget.selected ? 3 : 1),
               boxShadow: widget.selected
@@ -353,8 +353,69 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             Text(app.langs.t('set.title'), style: egDisplay(c, size: 34, weight: FontWeight.w800, letterSpacing: -0.03, height: 1.1)),
             const SizedBox(width: 14),
-            Container(width: 46, height: 8, decoration: BoxDecoration(color: c.acc, borderRadius: BorderRadius.circular(100))),
+            Container(width: 46, height: 8, decoration: BoxDecoration(color: c.acc, borderRadius: BorderRadius.circular(c.r(4)))),
           ],
+        ),
+
+        Sect(title: app.langs.t('set.identity')),
+        EgPanel(
+          child: Column(
+            children: [
+              _Row(
+                title: app.langs.t('set.name'),
+                hint: app.langs.t('set.nameHint'),
+                ctl: EgInput(controller: _name, width: 150, maxLength: 24, onChanged: app.setName),
+              ),
+              _Row(
+                title: app.langs.t('set.lang'),
+                hint: app.langs.t('set.langHint'),
+                ctl: EgDropdown<String>(
+                  items: [for (final code in EgLangs.codes) (code, app.langs.metaName(code))],
+                  value: app.langs.cur,
+                  onChanged: app.setLang,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        Sect(title: app.langs.t('set.general')),
+        EgPanel(
+          child: Column(
+            children: [
+              _Row(
+                title: app.langs.t('set.autoReconnect'),
+                ctl: EgSwitch(
+                  value: app.prefs.autoReconnect,
+                  onChanged: (v) {
+                    app.prefs.autoReconnect = v;
+                    unawaited(app.prefs.save());
+                    setState(() {});
+                  },
+                ),
+              ),
+              _Row(
+                title: app.langs.t('set.chatHistoryManage'),
+                ctl: EgButton(
+                  label: app.langs.t('btn.view'),
+                  small: true,
+                  onPressed: () => _showChatHistoryManage(app),
+                ),
+              ),
+              _Row(
+                title: app.langs.t('set.closeToTray'),
+                ctl: EgSwitch(
+                  value: app.prefs.closeToTray,
+                  onChanged: (v) {
+                    app.prefs.closeToTray = v;
+                    unawaited(app.prefs.save());
+                    unawaited(EgWindow.setCloseToTray(v));
+                    setState(() {});
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
 
         // 外观:纵向卡片式,所有可自定义项摊开
@@ -392,27 +453,45 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
 
+        Sect(title: app.langs.t('call.audio')),
         EgPanel(
           child: Column(
             children: [
               _Row(
-                title: app.langs.t('set.name'),
-                hint: app.langs.t('set.nameHint'),
-                ctl: EgInput(controller: _name, width: 150, maxLength: 24, onChanged: app.setName),
+                title: app.langs.t('call.inputDevice'),
+                ctl: EgDropdown<int>(
+                  items: [
+                    (-1, app.langs.t('call.defaultDevice')),
+                    for (final d in _inDevs) (((d['id'] as num?) ?? -1).toInt(), (d['name'] as String?) ?? ''),
+                  ],
+                  value: _inDevs.any((d) => ((d['id'] as num?) ?? -1).toInt() == app.prefs.audioInId) ? app.prefs.audioInId : -1,
+                  onChanged: (v) {
+                    app.prefs.audioInId = v;
+                    unawaited(app.prefs.save());
+                    setState(() {});
+                  },
+                ),
               ),
               _Row(
-                title: app.langs.t('set.lang'),
-                hint: app.langs.t('set.langHint'),
-                ctl: EgDropdown<String>(
-                  items: [for (final code in EgLangs.codes) (code, app.langs.metaName(code))],
-                  value: app.langs.cur,
-                  onChanged: app.setLang,
+                title: app.langs.t('call.outputDevice'),
+                ctl: EgDropdown<int>(
+                  items: [
+                    (-1, app.langs.t('call.defaultDevice')),
+                    for (final d in _outDevs) (((d['id'] as num?) ?? -1).toInt(), (d['name'] as String?) ?? ''),
+                  ],
+                  value: _outDevs.any((d) => ((d['id'] as num?) ?? -1).toInt() == app.prefs.audioOutId) ? app.prefs.audioOutId : -1,
+                  onChanged: (v) {
+                    app.prefs.audioOutId = v;
+                    unawaited(app.prefs.save());
+                    setState(() {});
+                  },
                 ),
               ),
             ],
           ),
         ),
 
+        Sect(title: app.langs.t('set.network')),
         if (app.canElevate)
           EgPanel(
             child: _Row(
@@ -516,10 +595,55 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
 
+        Sect(title: app.langs.t('set.diagnostics')),
+        EgPanel(
+          child: Column(
+            children: [
+              _Row(
+                title: app.langs.t('set.diagnostics'),
+                hint: app.langs.t('set.diagnosticsHint'),
+                ctl: EgButton(
+                  label: _diagRunning ? app.langs.t('btn.probing') : app.langs.t('set.diagStart'),
+                  kind: EgBtnKind.primary,
+                  small: true,
+                  onPressed: _diagRunning ? null : () => _runDiagnostics(app),
+                ),
+              ),
+              if (_diag != null) ...[
+                _diagRow(app, c, app.langs.t('set.perm'), _diag!['admin'] == true, ''),
+                _diagRow(app, c, app.langs.t('diag.bind'), _diag!['bindOk'] == true, ''),
+                _diagRow(
+                  app,
+                  c,
+                  app.langs.t('diag.stun'),
+                  _diag!['stunOk'] == true,
+                  '${_diag!['stunAddr'] ?? ''} · ${_diag!['stunMs'] ?? 0}ms',
+                ),
+                for (final m in ((_diag!['members'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>())
+                  _diagRow(
+                    app,
+                    c,
+                    '${m['name'] ?? m['ip'] ?? ''}',
+                    ((m['loss'] as num?) ?? 100) == 0,
+                    '${m['ms'] ?? '—'}ms · ${app.langs.t('diag.loss')} ${m['loss'] ?? '—'}%',
+                  ),
+              ],
+            ],
+          ),
+        ),
+        Sect(title: app.langs.t('set.about')),
         EgPanel(
           child: Column(
             children: [
               _Row(title: app.langs.t('set.version'), ctl: EgTag('v0.1.0-dev', color: c.faint)),
+              _Row(
+                title: app.langs.t('set.checkUpdate'),
+                ctl: EgButton(
+                  label: app.langs.t('set.checkUpdate'),
+                  small: true,
+                  onPressed: () => _checkUpdate(app),
+                ),
+              ),
               _Row(
                 title: app.langs.t('set.license'),
                 hint: app.langs.t('set.licenseHint'),
@@ -573,127 +697,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
 
-        Sect(title: app.langs.t('set.general')),
-        EgPanel(
-          child: Column(
-            children: [
-              _Row(
-                title: app.langs.t('set.autoReconnect'),
-                ctl: EgSwitch(
-                  value: app.prefs.autoReconnect,
-                  onChanged: (v) {
-                    app.prefs.autoReconnect = v;
-                    unawaited(app.prefs.save());
-                    setState(() {});
-                  },
-                ),
-              ),
-              _Row(
-                title: app.langs.t('set.chatHistoryManage'),
-                ctl: EgButton(
-                  label: app.langs.t('btn.view'),
-                  small: true,
-                  onPressed: () => _showChatHistoryManage(app),
-                ),
-              ),
-              _Row(
-                title: app.langs.t('set.closeToTray'),
-                ctl: EgSwitch(
-                  value: app.prefs.closeToTray,
-                  onChanged: (v) {
-                    app.prefs.closeToTray = v;
-                    unawaited(app.prefs.save());
-                    unawaited(EgWindow.setCloseToTray(v));
-                    setState(() {});
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        Sect(title: app.langs.t('call.audio')),
-        EgPanel(
-          child: Column(
-            children: [
-              _Row(
-                title: app.langs.t('call.inputDevice'),
-                ctl: EgDropdown<int>(
-                  items: [
-                    (-1, app.langs.t('call.defaultDevice')),
-                    for (final d in _inDevs) (((d['id'] as num?) ?? -1).toInt(), (d['name'] as String?) ?? ''),
-                  ],
-                  value: _inDevs.any((d) => ((d['id'] as num?) ?? -1).toInt() == app.prefs.audioInId) ? app.prefs.audioInId : -1,
-                  onChanged: (v) {
-                    app.prefs.audioInId = v;
-                    unawaited(app.prefs.save());
-                    setState(() {});
-                  },
-                ),
-              ),
-              _Row(
-                title: app.langs.t('call.outputDevice'),
-                ctl: EgDropdown<int>(
-                  items: [
-                    (-1, app.langs.t('call.defaultDevice')),
-                    for (final d in _outDevs) (((d['id'] as num?) ?? -1).toInt(), (d['name'] as String?) ?? ''),
-                  ],
-                  value: _outDevs.any((d) => ((d['id'] as num?) ?? -1).toInt() == app.prefs.audioOutId) ? app.prefs.audioOutId : -1,
-                  onChanged: (v) {
-                    app.prefs.audioOutId = v;
-                    unawaited(app.prefs.save());
-                    setState(() {});
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        Sect(title: app.langs.t('set.diagnostics')),
-        EgPanel(
-          child: Column(
-            children: [
-              _Row(
-                title: app.langs.t('set.diagnostics'),
-                hint: app.langs.t('set.diagnosticsHint'),
-                ctl: EgButton(
-                  label: _diagRunning ? app.langs.t('btn.probing') : app.langs.t('set.diagStart'),
-                  kind: EgBtnKind.primary,
-                  small: true,
-                  onPressed: _diagRunning ? null : () => _runDiagnostics(app),
-                ),
-              ),
-              if (_diag != null) ...[
-                _diagRow(app, c, app.langs.t('set.perm'), _diag!['admin'] == true, ''),
-                _diagRow(app, c, app.langs.t('diag.bind'), _diag!['bindOk'] == true, ''),
-                _diagRow(
-                  app,
-                  c,
-                  app.langs.t('diag.stun'),
-                  _diag!['stunOk'] == true,
-                  '${_diag!['stunAddr'] ?? ''} · ${_diag!['stunMs'] ?? 0}ms',
-                ),
-                for (final m in ((_diag!['members'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>())
-                  _diagRow(
-                    app,
-                    c,
-                    '${m['name'] ?? m['ip'] ?? ''}',
-                    ((m['loss'] as num?) ?? 100) == 0,
-                    '${m['ms'] ?? '—'}ms · ${app.langs.t('diag.loss')} ${m['loss'] ?? '—'}%',
-                  ),
-              ],
-              _Row(
-                title: app.langs.t('set.checkUpdate'),
-                ctl: EgButton(
-                  label: app.langs.t('set.checkUpdate'),
-                  small: true,
-                  onPressed: () => _checkUpdate(app),
-                ),
-              ),
-            ],
-          ),
-        ),
       ],
     );
   }
@@ -729,7 +732,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             padding: const EdgeInsets.only(bottom: 8),
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(16)),
+                              decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(c.r(16))),
                               child: Row(
                                 children: [
                                   Expanded(
@@ -834,7 +837,7 @@ class _SettingsPageState extends State<SettingsPage> {
       padding: const EdgeInsets.fromLTRB(12, 9, 9, 9),
       decoration: BoxDecoration(
         color: c.acc,
-        borderRadius: BorderRadius.circular((32 * c.radiusScale).clamp(0.0, 999.0)),
+        borderRadius: BorderRadius.circular(c.r(32)),
       ),
       child: Row(
         children: [
@@ -988,7 +991,7 @@ class _SettingsPageState extends State<SettingsPage> {
               minus: app.langs.t('set.themeRadiusDown'),
               plus: app.langs.t('set.themeRadiusUp'),
               textCtl: _radiusScale,
-              step: 0.05,
+              step: 0.1,
               min: 0.0,
               max: 1.3,
               fmt: (v) => v.toStringAsFixed(2),
@@ -1107,7 +1110,7 @@ class _SettingsPageState extends State<SettingsPage> {
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
       decoration: BoxDecoration(
         color: c.panel2,
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(c.r(28)),
         boxShadow: c.panelShadow,
       ),
       child: Row(
@@ -1142,7 +1145,7 @@ class _SettingsPageState extends State<SettingsPage> {
         padding: const EdgeInsets.all(11),
         decoration: BoxDecoration(
           color: t.bg,
-          borderRadius: BorderRadius.circular(28),
+          borderRadius: BorderRadius.circular(c.r(28)),
           border: Border.all(color: c.line2),
         ),
         child: Column(
@@ -1161,7 +1164,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     margin: const EdgeInsets.only(right: 7),
                     decoration: BoxDecoration(
                       color: color,
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(c.r(6)),
                       border: Border.all(color: t.line2.withValues(alpha: 0.5)),
                     ),
                   ),
@@ -1229,12 +1232,12 @@ class _SettingsPageState extends State<SettingsPage> {
                     width: panelW,
                     height: panelH,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(c.r(20)),
                       gradient: LinearGradient(colors: [Colors.white, _colorFromHsv(h: h, s: 1, v: 1)]),
                     ),
                     child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(c.r(20)),
                         gradient: const LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
@@ -1271,7 +1274,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     width: panelW,
                     height: 20,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(100),
+                      borderRadius: BorderRadius.circular(c.r(10)),
                       gradient: const LinearGradient(colors: [
                         Color(0xFFFF0000),
                         Color(0xFFFFFF00),
@@ -1291,7 +1294,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       height: 26,
                       decoration: BoxDecoration(
                         color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(c.r(5)),
                         border: Border.all(color: c.line2),
                       ),
                     ),
@@ -1481,15 +1484,15 @@ class _ResetPillState extends State<_ResetPill> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(100),
+            borderRadius: BorderRadius.circular(c.r(18)),
             boxShadow: c.panelShadow,
           ),
           child: Material(
             color: _hover ? Color.lerp(widget.bg, widget.fg, 0.07)! : widget.bg,
-            shape: const StadiumBorder(),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(c.r(18))),
             child: InkWell(
               onTap: widget.onTap,
-              borderRadius: BorderRadius.circular(100),
+              borderRadius: BorderRadius.circular(c.r(18)),
               onTapDown: (_) => setState(() => _down = true),
               onTapUp: (_) => setState(() => _down = false),
               onTapCancel: () => setState(() => _down = false),
@@ -1606,7 +1609,7 @@ class _StepBtnState extends State<_StepBtn> {
             decoration: BoxDecoration(
               // 悬停加深用不透明混合色:半透明目标与不透明底插值中途会变暗。
               color: _hover ? Color.lerp(c.accDim, c.acc, 0.25)! : c.accDim,
-              borderRadius: BorderRadius.circular(100),
+              borderRadius: BorderRadius.circular(c.r(18)),
             ),
             child: Text(widget.label, style: egText(c, size: 17, weight: FontWeight.w800, color: c.acc)),
           ),

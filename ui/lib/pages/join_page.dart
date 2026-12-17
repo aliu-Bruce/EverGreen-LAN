@@ -294,11 +294,11 @@ class _CodeSeg extends StatelessWidget {
           filled: true,
           fillColor: c.panel,
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular((20 * c.radiusScale).clamp(0.0, 999.0)),
+            borderRadius: BorderRadius.circular(c.r(20)),
             borderSide: BorderSide(color: c.line2),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular((20 * c.radiusScale).clamp(0.0, 999.0)),
+            borderRadius: BorderRadius.circular(c.r(20)),
             borderSide: BorderSide(color: c.acc, width: 1),
           ),
         ),

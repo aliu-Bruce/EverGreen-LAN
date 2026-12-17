@@ -359,7 +359,7 @@ class _CoreErrorDialogState extends State<_CoreErrorDialog> {
     final c = Eg.of(context).c;
     return Dialog(
       backgroundColor: c.badDim,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: c.bad)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(c.r(14)), side: BorderSide(color: c.bad)),
       child: Container(
         width: 460,
         padding: const EdgeInsets.all(18),
@@ -634,7 +634,7 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
                 Container(
                   width: 28,
                   height: 28,
-                  decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), boxShadow: c.panelShadow),
+                  decoration: BoxDecoration(borderRadius: BorderRadius.circular(c.r(8)), boxShadow: c.panelShadow),
                   child: const Image(image: AssetImage('assets/icon/icon.png'), fit: BoxFit.cover),
                 ),
                 const SizedBox(width: 10),
@@ -687,7 +687,7 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
                             child: Container(
                               width: 5,
                               height: 5,
-                              decoration: BoxDecoration(color: c.acc, borderRadius: BorderRadius.circular(2)),
+                              decoration: BoxDecoration(color: c.acc, borderRadius: BorderRadius.circular(c.r(2))),
                             ),
                           ),
                         ),
@@ -743,7 +743,7 @@ class _RailState extends State<Rail> with SingleTickerProviderStateMixin {
                   width: 30,
                   height: 30,
                   alignment: Alignment.center,
-                  decoration: BoxDecoration(color: c.accDim, borderRadius: BorderRadius.circular(9)),
+                  decoration: BoxDecoration(color: c.accDim, borderRadius: BorderRadius.circular(c.r(9))),
                   child: Text(
                     app.prefs.name.isEmpty ? '·' : app.prefs.name[0].toUpperCase(),
                     style: egText(c, size: 12.5, weight: FontWeight.w600, color: c.acc),
@@ -803,7 +803,7 @@ class _NavItemState extends State<_NavItem> {
               // M3 Expressive:激活项是 tonal 容器底 + 满填充图标。
               // 静止态用栏底色(不透明)而非透明:与悬停色插值时不会先变暗再变亮。
               color: widget.active ? c.accDim : (_hover ? c.panel2 : c.bg),
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(c.r(20)),
             ),
             child: Row(
               children: [
@@ -831,7 +831,7 @@ class _NavItemState extends State<_NavItem> {
                 if (widget.cnt.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(color: widget.active ? c.acc : c.panel2, borderRadius: BorderRadius.circular(99)),
+                    decoration: BoxDecoration(color: widget.active ? c.acc : c.panel2, borderRadius: BorderRadius.circular(c.r(9))),
                     child: Text(widget.cnt, style: egMono(c, size: 10.5, color: widget.active ? c.accInk : c.muted, weight: FontWeight.w600)),
                   ),
               ],
@@ -956,7 +956,7 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
               Container(
                 width: 28,
                 height: 28,
-                decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), boxShadow: c.panelShadow),
+                decoration: BoxDecoration(borderRadius: BorderRadius.circular(c.r(8)), boxShadow: c.panelShadow),
                 child: const Image(image: AssetImage('assets/icon/icon.png'), fit: BoxFit.cover),
               ),
               const SizedBox(width: 10),
@@ -1019,7 +1019,7 @@ class _TopBarState extends State<TopBar> with SingleTickerProviderStateMixin {
             Container(
               constraints: const BoxConstraints(maxWidth: 220),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(999)),
+              decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(c.r(13))),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1086,7 +1086,7 @@ class _TabState extends State<_Tab> {
                 const SizedBox(width: 7),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(color: widget.active ? c.acc : c.panel2, borderRadius: BorderRadius.circular(99)),
+                  decoration: BoxDecoration(color: widget.active ? c.acc : c.panel2, borderRadius: BorderRadius.circular(c.r(9))),
                   child: Text(widget.cnt, style: egMono(c, size: 10.5, color: widget.active ? c.accInk : c.muted, weight: FontWeight.w600)),
                 ),
               ],

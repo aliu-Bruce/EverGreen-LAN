@@ -271,7 +271,7 @@ class _ChatPageState extends State<ChatPage> {
                   for (final ip in members)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(99)),
+                      decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(c.r(12))),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -449,7 +449,7 @@ class _ChatPageState extends State<ChatPage> {
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(18)),
+          decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(c.r(18))),
           child: Text(t('chat.recalled'), style: egText(c, size: 12, color: c.faint).copyWith(fontStyle: FontStyle.italic)),
         ),
       );
@@ -464,10 +464,10 @@ class _ChatPageState extends State<ChatPage> {
         decoration: BoxDecoration(
           color: mine ? c.acc : c.panel2,
           borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(18),
-            topRight: const Radius.circular(18),
-            bottomLeft: Radius.circular(mine ? 18 : 6),
-            bottomRight: Radius.circular(mine ? 6 : 18),
+            topLeft: Radius.circular(c.r(18)),
+            topRight: Radius.circular(c.r(18)),
+            bottomLeft: Radius.circular(c.r(mine ? 18 : 6)),
+            bottomRight: Radius.circular(c.r(mine ? 6 : 18)),
           ),
         ),
         child: Column(
@@ -493,7 +493,7 @@ class _ChatPageState extends State<ChatPage> {
           const SizedBox(width: 6),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            decoration: BoxDecoration(color: fg.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(99)),
+            decoration: BoxDecoration(color: fg.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(c.r(9))),
             child: Text(t('chat.private'), style: egText(c, size: 10, color: fg)),
           ),
         ],
@@ -536,10 +536,10 @@ class _ChatPageState extends State<ChatPage> {
         decoration: BoxDecoration(
           color: mine ? c.acc : c.panel2,
           borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(18),
-            topRight: const Radius.circular(18),
-            bottomLeft: Radius.circular(mine ? 18 : 6),
-            bottomRight: Radius.circular(mine ? 6 : 18),
+            topLeft: Radius.circular(c.r(18)),
+            topRight: Radius.circular(c.r(18)),
+            bottomLeft: Radius.circular(c.r(mine ? 18 : 6)),
+            bottomRight: Radius.circular(c.r(mine ? 6 : 18)),
           ),
         ),
         child: Column(
@@ -580,7 +580,7 @@ class _ChatPageState extends State<ChatPage> {
             if (m.fileState == 'active') ...[
               const SizedBox(height: 10),
               ClipRRect(
-                borderRadius: BorderRadius.circular(99),
+                borderRadius: BorderRadius.circular(c.r(4)),
                 child: SizedBox(
                   height: 8,
                   child: Stack(
