@@ -664,6 +664,8 @@ func (h *Host) Start() {
 }
 
 func (h *Host) pruneLoop() {
+	// 兜底:清理协程慌了也不能带走整个核心(协程退出仅意味着清扫停摆)。
+	defer func() { _ = recover() }()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -705,6 +707,8 @@ func (h *Host) touchMember(m *member) {
 }
 
 func (h *Host) loop() {
+	// 兜底:单个畸形帧处理慌了收尾本循环,不要让整个核心进程陪葬。
+	defer func() { _ = recover() }()
 	buf := make([]byte, 65535)
 	for {
 		n, from, err := h.pc.ReadFromUDP(buf)

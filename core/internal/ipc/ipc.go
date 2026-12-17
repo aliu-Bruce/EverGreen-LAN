@@ -128,8 +128,9 @@ type request struct {
 
 // 平台能力以函数变量注入:生产走真实实现,测试可换成不建网卡的假设备。
 var (
-	newTun       = tun.New
-	openFirewall = firewall.Open
+	newTun        = tun.New
+	openFirewall  = firewall.Open
+	closeFirewall = firewall.Close
 )
 
 // Bridge 持有房间状态机与全部连接;方法并发安全。
@@ -217,7 +218,7 @@ func Run(in io.Reader, out io.Writer) error {
 		case line := <-lines:
 			line = strings.TrimSpace(line)
 			if line != "" {
-				b.dispatch(line)
+				b.dispatchSafe(line)
 			}
 		case err := <-scanDone:
 			b.shutdown()
@@ -235,6 +236,8 @@ func (b *Bridge) shutdown() {
 	b.teardownLocked()
 	b.stopDiscoveryLocked()
 	b.mu.Unlock()
+	// 退出时一并回收发现端口的防火墙规则(主机监听端口在 teardown 里回收)。
+	_ = closeFirewall(disc.Port)
 }
 
 // Connect 连接界面监听的本地端口,首行携带令牌,随后使用同一行协议。
@@ -254,6 +257,23 @@ func Connect(addr, token string) error {
 		return fmt.Errorf("向界面认证失败: %w", err)
 	}
 	return Run(conn, conn)
+}
+
+// dispatchSafe 是 dispatch 的兜底:单个请求处理慌了只回报该请求的错误,
+// 不让核心进程整体陪葬(其余请求与房间状态保持)。
+func (b *Bridge) dispatchSafe(line string) {
+	defer func() {
+		if r := recover(); r != nil {
+			var req struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal([]byte(line), &req)
+			if req.ID != "" {
+				b.errID(req.ID, "内部错误: %v", r)
+			}
+		}
+	}()
+	b.dispatch(line)
 }
 
 // dispatch 解析并执行一条请求;协议错误即时回报,不中断会话。
@@ -857,6 +877,11 @@ func (b *Bridge) acceptLoop(flow *stream.Session, xfer *transfer.Manager, chatMg
 }
 
 func (b *Bridge) dispatchStream(st stream.Stream, xfer *transfer.Manager, chatMgr *chat.Manager) {
+	defer func() {
+		if recover() != nil {
+			_ = st.Close()
+		}
+	}()
 	br := bufio.NewReaderSize(st, 4096)
 	type res struct {
 		line []byte
@@ -879,6 +904,14 @@ func (b *Bridge) dispatchStream(st stream.Stream, xfer *transfer.Manager, chatMg
 		_ = json.Unmarshal(r.line, &head)
 		switch head.T {
 		case "offer":
+			// 房主侧禁言覆盖文件报价:被禁言成员的 offer 直接关流,不上屏。
+			b.mu.Lock()
+			hosting := b.state == "hosting"
+			b.mu.Unlock()
+			if hosting && b.isMutedIP(st.Peer()) {
+				_ = st.Close()
+				return
+			}
 			go xfer.HandleAccepted(st, br, r.line)
 		case "chat":
 			chatMgr.HandleAccepted(st, br, r.line)
@@ -1139,6 +1172,8 @@ func (b *Bridge) handleCallSignal(sig chat.CallSignal) {
 		}
 		b.stopRingTimerLocked()
 		if !b.startVoiceLocked() {
+			// 本端音频开不起来也要通知对端已挂断,不让对端停在通话中。
+			b.sendCallSignal(sig.FromIP, "hangup")
 			return
 		}
 		b.callPhase = "active"
@@ -1330,6 +1365,8 @@ func (b *Bridge) opCallRespond(req request) {
 	}
 	b.stopRingTimerLocked()
 	if !b.startVoiceLocked() {
+		// accept 已经发出去了:补一帧 hangup,免得对端停在通话中对着空气说话。
+		_ = mgr.SendCall(peer, "hangup")
 		b.errID(req.ID, "打开音频设备失败")
 		return
 	}
@@ -1818,6 +1855,10 @@ func (b *Bridge) teardownLocked() {
 	if b.xfer != nil {
 		b.xfer.Close()
 		b.xfer = nil
+	}
+	if b.listenPort > 0 {
+		_ = closeFirewall(b.listenPort)
+		b.listenPort = 0
 	}
 	if b.discA != nil {
 		b.discA.Close()

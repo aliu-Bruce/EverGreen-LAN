@@ -52,6 +52,10 @@ const (
 
 	// progressGap 进度事件最小间隔。
 	progressGap = 100 * time.Millisecond
+
+	// stallTimeout 接收端连续无数据的最长等待:对端停发就放弃本单,
+	// 不让接收协程永远挂在读上(例如对端只发一半就断线不关流)。
+	stallTimeout = 30 * time.Second
 )
 
 var (
@@ -439,15 +443,31 @@ func (m *Manager) receive(st stream.Stream, br *bufio.Reader, in *incoming, path
 		if rem := in.size - got; rem < n {
 			n = rem
 		}
-		if _, err := io.ReadFull(br, buf[:n]); err != nil {
-			fail(fmt.Sprintf("接收数据中断: %v", err))
+		chunk := append([]byte(nil), buf[:n]...)
+		readDone := make(chan error, 1)
+		go func() {
+			_, err := io.ReadFull(br, chunk)
+			readDone <- err
+		}()
+		select {
+		case err := <-readDone:
+			if err != nil {
+				fail(fmt.Sprintf("接收数据中断: %v", err))
+				return
+			}
+		case <-st.Done():
+			fail("传输已中断")
+			return
+		case <-time.After(stallTimeout):
+			fail("接收超时:对端长时间未发送数据")
+			_ = st.Close()
 			return
 		}
-		if _, err := f.Write(buf[:n]); err != nil {
+		if _, err := f.Write(chunk); err != nil {
 			fail(fmt.Sprintf("写入文件失败: %v", err))
 			return
 		}
-		_, _ = h.Write(buf[:n])
+		_, _ = h.Write(chunk)
 		got += n
 		if time.Since(lastEmit) >= progressGap {
 			m.emit(Event{Kind: "progress", ID: in.id, Peer: in.peer, Name: in.name,

@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,6 +65,10 @@ func (d *device) configure(cfg Config) error {
 	run := func(args ...string) error {
 		out, err := exec.Command("ip", args...).CombinedOutput()
 		if err != nil {
+			var execErr *exec.Error
+			if errors.As(err, &execErr) {
+				return fmt.Errorf("tun: 找不到 ip 命令,请安装 iproute2 后重试")
+			}
 			return fmt.Errorf("tun: ip %v: %s", args, out)
 		}
 		return nil

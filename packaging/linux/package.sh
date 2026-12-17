@@ -42,6 +42,11 @@ ln -sf eglan.png "$APPDIR/.DirIcon"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
+# 建 TUN 网卡依赖宿主的 ip 命令(iproute2),AppImage 无法自带声明,缺失时早报错。
+if ! command -v ip >/dev/null 2>&1; then
+  echo "EverGreen LAN: 需要 iproute2 的 ip 命令,请先安装 iproute2 后重试。" >&2
+  exit 1
+fi
 HERE="$(dirname "$(readlink -f "$0")")"
 exec "$HERE/usr/bin/eglan_ui" "$@"
 EOF
@@ -85,7 +90,7 @@ Priority: optional
 Architecture: $DEB_ARCH
 Maintainer: EverGreen LAN <dev@eglan.local>
 Installed-Size: $SIZE_KB
-Depends: libgtk-3-0 | libgtk-3-0t64, libblkid1, liblzma5
+Depends: libgtk-3-0 | libgtk-3-0t64, libblkid1, liblzma5, iproute2, polkitd
 Description: End-to-end encrypted LAN gaming tool
  EverGreen LAN creates a virtual network adapter so games see each
  other on a real LAN, with no central server.
@@ -111,6 +116,8 @@ fpm -s dir -t rpm \
     --depends gtk3 \
     --depends libblkid \
     --depends xz-libs \
+    --depends iproute \
+    --depends polkit \
     --package "$OUT/$APP_NAME-linux-$ARCH.rpm" \
     opt usr >/dev/null
 echo "RPM=$OUT/$APP_NAME-linux-$ARCH.rpm"

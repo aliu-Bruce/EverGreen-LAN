@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"eglan/internal/stream"
 )
@@ -32,7 +33,17 @@ const (
 	maxTextBytes = 4000
 	// maxLineBytes 协议行上限,防止对端发超长行耗尽内存。
 	maxLineBytes = 64 * 1024
+	// maxRecallAge 撤回时限:超过此时长主机的撤回校验直接拒绝(与界面一致)。
+	maxRecallAge = 2 * time.Minute
+	// recentKeep 撤回账本保留时长,比撤回时限多留一倍供清理扫描。
+	recentKeep = 5 * time.Minute
 )
+
+// recentMsg 是主机撤回账本的一条:发送方与主机收到时刻。
+type recentMsg struct {
+	from string
+	at   time.Time
+}
 
 // Message 是一条聊天消息的对外快照。
 type Message struct {
@@ -84,6 +95,9 @@ type Manager struct {
 	peerNames map[string]string    // 成员 IP → 显示名(从握手与消息信封学习)
 	filter    func(ip string) bool // 非 nil 时丢弃被过滤成员发来的消息/信令(禁言)
 	writeMu   sync.Mutex           // 串行化各流的整行写入,防多协程交错
+	// 主机侧撤回账本:消息 ID → 发送方与收到时刻。撤回时限与身份以此为准,
+	// 不信发送方自报的时间戳;仅主机记录,成员侧不建账。
+	recent map[string]recentMsg
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -96,6 +110,7 @@ func New(self net.IP, hubIP string, isHost bool, flow *stream.Session, nameFn fu
 		nameFn: nameFn, emit: emit,
 		peers:     map[string]stream.Stream{},
 		peerNames: map[string]string{},
+		recent:    map[string]recentMsg{},
 		done:      make(chan struct{}),
 	}
 }
@@ -127,8 +142,55 @@ func (m *Manager) noteName(ip, name string) {
 	if m.peerNames == nil {
 		m.peerNames = map[string]string{}
 	}
-	m.peerNames[ip] = name
+	m.peerNames[ip] = clipDisplayName(name)
 	m.mu.Unlock()
+}
+
+// clipDisplayName 裁剪对端自报的显示名:去空白、限长且保持 UTF-8 完整。
+func clipDisplayName(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) > 64 {
+		cut := 64
+		for cut > 0 && !utf8.ValidString(name[:cut]) {
+			cut--
+		}
+		name = name[:cut]
+	}
+	return name
+}
+
+// noteRecent 把主机经手的一条成员消息记进撤回账本(顺带清扫过期条目)。
+func (m *Manager) noteRecent(id, from string) {
+	if id == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.recent == nil {
+		m.recent = map[string]recentMsg{}
+	}
+	if len(m.recent) > 1024 {
+		cutoff := time.Now().Add(-recentKeep)
+		for k, v := range m.recent {
+			if v.at.Before(cutoff) {
+				delete(m.recent, k)
+			}
+		}
+	}
+	m.recent[id] = recentMsg{from: from, at: time.Now()}
+}
+
+func (m *Manager) recentRecall(id string) (recentMsg, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.recent[id]
+	return r, ok
+}
+
+func (m *Manager) dropRecent(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.recent, id)
 }
 
 // rosterMembers 拼出名册:主机自己 + 已连入流的全部成员,按 IP 排序。
@@ -370,6 +432,8 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) readLoop(st stream.Stream, br *bufio.Reader) {
+	// 兜底:读循环慌了不带走核心进程(下面的清理 defer 在解栈时仍会执行)。
+	defer func() { _ = recover() }()
 	defer func() {
 		removed := m.deregister(st)
 		_ = st.Close()
@@ -402,12 +466,23 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 		if err := json.Unmarshal(line, &w); err != nil {
 			return
 		}
+		// 接收端再验一遍(发送端限制可被改客户端绕过):空消息与超长文本丢弃,
+		// 名字裁剪;时间戳明显不合理(为零/来自未来/过旧)按本机收到时刻处理。
+		if w.Text == "" || len(w.Text) > maxTextBytes {
+			return
+		}
+		w.Name = clipDisplayName(w.Name)
+		nowMs := time.Now().UnixMilli()
+		if w.TS <= 0 || w.TS > nowMs+300000 || w.TS < nowMs-86400000 {
+			w.TS = nowMs
+		}
 		msg := Message{ID: w.ID, FromIP: w.From, FromName: w.Name, ToIP: w.To, Text: w.Text, TS: w.TS}
 		m.noteName(peerIP, w.Name)
 		if m.isHost {
 			// 重写发送方为流对端成员,转发副本用同一信封(改写 from)。
 			w.From = peerIP
 			msg.FromIP = peerIP
+			m.noteRecent(w.ID, peerIP)
 			switch {
 			case w.To == "":
 				_ = m.route("", w, peerIP)
@@ -446,6 +521,12 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 			return
 		}
 		if m.isHost {
+			// 撤回校验:只能撤自己在时限内发出的消息,账本以主机收到时刻为准。
+			rec, ok := m.recentRecall(w.ID)
+			if !ok || rec.from != peerIP || time.Since(rec.at) > maxRecallAge {
+				return
+			}
+			m.dropRecent(w.ID)
 			w.From = peerIP // 转发副本以流对端为准
 			switch {
 			case w.To == "":
@@ -456,6 +537,9 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 		}
 		m.emit(Event{Kind: "recall", RecallID: w.ID, RecallFromIP: w.From, RecallToIP: w.To})
 	case "roster":
+		if m.isHost {
+			return // 名册只由主机推送;主机不采信成员发来的名册
+		}
 		var w wireRoster
 		if err := json.Unmarshal(line, &w); err != nil {
 			return
