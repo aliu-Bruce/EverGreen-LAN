@@ -1187,7 +1187,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _loadChatHistory(String codeNorm) {
-    if (!prefs.chatSave || codeNorm.isEmpty) return;
+    if (codeNorm.isEmpty) return;
     final f = _historyFile(codeNorm);
     if (f == null) return;
     try {
@@ -1224,7 +1224,6 @@ class AppState extends ChangeNotifier {
   }
 
   void _saveChatHistory() {
-    if (!prefs.chatSave) return;
     final codeNorm = _roomCodeNorm();
     final f = _historyFile(codeNorm);
     if (f == null) return;

@@ -451,12 +451,12 @@ class _EgSwitchState extends State<EgSwitch> {
               duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
               margin: const EdgeInsets.symmetric(horizontal: 4),
-              width: _press ? 28 : 16,
-              height: 16,
+              width: _press ? 34 : 20,
+              height: 20,
               alignment: Alignment.center,
               decoration: BoxDecoration(color: on ? c.accInk : c.faint, borderRadius: BorderRadius.circular(999)),
               child: on
-                  ? Icon(Symbols.check_rounded, size: 12, color: c.acc, fill: 1, weight: 600)
+                  ? Icon(Symbols.check_rounded, size: 16, color: c.acc, fill: 1, weight: 700)
                   : null,
             ),
           ),

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
+import '../core/dpapi.dart';
 import '../core/appearance.dart';
 import '../core/prefs.dart';
 import '../i18n.dart';
@@ -588,14 +589,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               _Row(
-                title: app.langs.t('set.chatSave'),
-                ctl: EgSwitch(
-                  value: app.prefs.chatSave,
-                  onChanged: (v) {
-                    app.prefs.chatSave = v;
-                    unawaited(app.prefs.save());
-                    setState(() {});
-                  },
+                title: app.langs.t('set.chatHistoryManage'),
+                ctl: EgButton(
+                  label: app.langs.t('btn.view'),
+                  small: true,
+                  onPressed: () => _showChatHistoryManage(app),
                 ),
               ),
               _Row(
@@ -706,6 +704,126 @@ class _SettingsPageState extends State<SettingsPage> {
       hint: detail.isEmpty ? null : detail,
       ctl: EgTag(ok ? app.langs.t('diag.ok') : app.langs.t('diag.fail'), color: ok ? c.acc : c.bad),
     );
+  }
+
+  // 聊天记录管理:列出本地加密保存的各房间记录(按文件名哈希分文件),可逐条删或全删。
+  // 记录默认常开保存(加密落盘),不再设开关;删除即彻底清除对应文件。
+  void _showChatHistoryManage(AppState app) {
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final entries = _historyEntries(app);
+          final c = Eg.of(context).c;
+          return EgSkinDialog(
+            title: t('set.chatHistoryManage'),
+            child: SizedBox(
+              height: 340,
+              child: entries.isEmpty
+                  ? Center(child: Text(t('chatManage.empty'), style: egText(c, size: 12.5, color: c.faint)))
+                  : ListView(
+                      children: [
+                        for (final e in entries)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              decoration: BoxDecoration(color: c.panel2, borderRadius: BorderRadius.circular(16)),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(_fmtDate(e.modified), style: egText(c, size: 12.5, weight: FontWeight.w600)),
+                                        Text(
+                                          t('chatManage.info', {'count': '${e.count}', 'size': _fmtBytes(e.size)}),
+                                          style: egMono(c, size: 11, color: c.faint),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Tooltip(
+                                    message: t('chat.clearHistory'),
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          try {
+                                            e.file.deleteSync();
+                                          } catch (_) {}
+                                          setDialogState(() {});
+                                        },
+                                        child: EgSeat(
+                                          icon: Symbols.delete_rounded,
+                                          size: 36,
+                                          iconSize: 19,
+                                          seatColor: c.badDim,
+                                          iconColor: c.bad,
+                                          fill: 1,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+            actions: [
+              EgButton(label: t('btn.close'), small: true, onPressed: () => Navigator.of(dialogContext).pop()),
+              if (entries.isNotEmpty)
+                EgButton(
+                  label: t('chatManage.deleteAll'),
+                  kind: EgBtnKind.danger,
+                  small: true,
+                  onPressed: () {
+                    for (final e in entries) {
+                      try {
+                        e.file.deleteSync();
+                      } catch (_) {}
+                    }
+                    setDialogState(() {});
+                  },
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  List<({File file, int count, int size, DateTime modified})> _historyEntries(AppState app) {
+    final dir = app.prefs.dataDir;
+    if (dir == null) return [];
+    final d = Directory(dir);
+    if (!d.existsSync()) return [];
+    final out = <({File file, int count, int size, DateTime modified})>[];
+    for (final f in d.listSync().whereType<File>()) {
+      if (!f.path.endsWith('.dpapi')) continue;
+      var count = 0;
+      try {
+        final plain = dpapiUnprotect(f.readAsStringSync());
+        if (plain.isNotEmpty) count = (jsonDecode(plain) as List).length;
+      } catch (_) {}
+      out.add((file: f, count: count, size: f.lengthSync(), modified: f.lastModifiedSync()));
+    }
+    out.sort((a, b) => b.modified.compareTo(a.modified));
+    return out;
+  }
+
+  String _fmtBytes(int n) {
+    if (n < 1024) return '$n B';
+    if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+    return '${(n / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  String _fmtDate(DateTime d) {
+    String p2(int v) => v.toString().padLeft(2, '0');
+    return '${d.year}-${p2(d.month)}-${p2(d.day)} ${p2(d.hour)}:${p2(d.minute)}';
   }
 
   // ---- 外观----
