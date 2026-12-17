@@ -214,7 +214,7 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
     if (_open) {
       _close();
     } else {
-      _anim.animateWith(SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 380, ratio: 0.85), 0, 1, 0));
+      _anim.animateWith(SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 600, ratio: 0.85), 0, 1, 0));
       _controller.show();
       setState(() {});
     }
@@ -291,6 +291,8 @@ class _EgDropdownState<T> extends State<EgDropdown<T>> with SingleTickerProvider
                   child: IntrinsicWidth(
                     child: Container(
                       decoration: BoxDecoration(
+                        // 填充色与外层 Material 同色:否则大阴影会透过透明容器把菜单内部染灰。
+                        color: c.panel,
                         borderRadius: BorderRadius.circular(24),
                         boxShadow: c.bigShadow,
                       ),
