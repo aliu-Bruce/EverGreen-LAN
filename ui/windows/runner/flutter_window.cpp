@@ -22,8 +22,10 @@ namespace {
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
 
-// DWMWCP_ROUND. Maximized windows stay square, matching stock Windows apps.
+// DWMWCP_ROUND / DWMWCP_DONOTROUND. Maximized windows stay square, matching
+// stock Windows apps; the corner preference follows the Dart radius scale.
 constexpr int kDwmCornerRound = 2;
+constexpr int kDwmCornerNone = 1;
 
 // Minimum window size in logical pixels. Handled before the Flutter embedder
 // gets a chance to answer WM_GETMINMAXINFO, so the custom title bar's layout
@@ -114,8 +116,13 @@ void FlutterWindow::SetupWindowChannel() {
           }
           result->Success();
         } else if (method == "hideToTray") {
-          HideToTray();
-          result->Success();
+          // Only hide when the tray icon really exists; otherwise the window
+          // would vanish with no way back. Dart falls back to a normal close.
+          if (HideToTray()) {
+            result->Success();
+          } else {
+            result->Error("tray_unavailable", "tray icon could not be added");
+          }
         } else if (method == "showWindow") {
           RestoreFromTray();
           result->Success();
@@ -139,6 +146,44 @@ void FlutterWindow::SetupWindowChannel() {
             }
           }
           ShowBalloon(title, body);
+          result->Success();
+        } else if (method == "openUrl") {
+          const auto* args = call.arguments();
+          if (args == nullptr || !std::holds_alternative<std::string>(*args)) {
+            result->Error("bad_url", "url missing");
+            return;
+          }
+          const std::wstring url = Utf8ToWide(std::get<std::string>(*args));
+          HINSTANCE fired = ::ShellExecuteW(hwnd, L"open", url.c_str(), nullptr,
+                                            nullptr, SW_SHOWNORMAL);
+          if (reinterpret_cast<INT_PTR>(fired) > 32) {
+            result->Success();
+          } else {
+            result->Error("open_failed", "ShellExecuteW failed");
+          }
+        } else if (method == "setTrayLabels") {
+          const auto* args = call.arguments();
+          if (args != nullptr && std::holds_alternative<flutter::EncodableMap>(*args)) {
+            const auto& map = std::get<flutter::EncodableMap>(*args);
+            const auto show = map.find(flutter::EncodableValue("show"));
+            if (show != map.end() && std::holds_alternative<std::string>(show->second)) {
+              tray_show_label_ = Utf8ToWide(std::get<std::string>(show->second));
+            }
+            const auto quit = map.find(flutter::EncodableValue("quit"));
+            if (quit != map.end() && std::holds_alternative<std::string>(quit->second)) {
+              tray_quit_label_ = Utf8ToWide(std::get<std::string>(quit->second));
+            }
+          }
+          result->Success();
+        } else if (method == "setCornerRadius") {
+          const auto* args = call.arguments();
+          double radius = 12.0;
+          if (args != nullptr && std::holds_alternative<double>(*args)) {
+            radius = std::get<double>(*args);
+          }
+          const int preference = radius < 0.5 ? kDwmCornerNone : kDwmCornerRound;
+          ::DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+                                  &preference, sizeof(preference));
           result->Success();
         } else if (method == "isMaximized") {
           result->Success(flutter::EncodableValue(::IsZoomed(hwnd) != 0));
@@ -305,7 +350,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 
@@ -369,10 +416,14 @@ void FlutterWindow::NotifyVisibility(bool hidden) {
   }
 }
 
-void FlutterWindow::HideToTray() {
+bool FlutterWindow::HideToTray() {
   EnsureTrayIcon();
+  if (!tray_added_) {
+    return false; // No icon, no way back: keep the window on screen.
+  }
   ::ShowWindow(GetHandle(), SW_HIDE);
   NotifyVisibility(true);
+  return true;
 }
 
 void FlutterWindow::RestoreFromTray() {
@@ -388,8 +439,8 @@ void FlutterWindow::ShowTrayMenu() {
   if (menu == nullptr) {
     return;
   }
-  ::AppendMenuW(menu, MF_STRING, kTrayRestoreCmd, L"Show window");
-  ::AppendMenuW(menu, MF_STRING, kTrayQuitCmd, L"Quit EverGreen LAN");
+  ::AppendMenuW(menu, MF_STRING, kTrayRestoreCmd, tray_show_label_.c_str());
+  ::AppendMenuW(menu, MF_STRING, kTrayQuitCmd, tray_quit_label_.c_str());
   POINT pt{};
   ::GetCursorPos(&pt);
   ::SetForegroundWindow(hwnd);

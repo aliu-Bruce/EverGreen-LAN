@@ -199,9 +199,13 @@ class _SettingsPageState extends State<SettingsPage> {
             label: t('set.checkUpdate'),
             kind: EgBtnKind.primary,
             small: true,
-            onPressed: () {
-              if (url != null && Platform.isWindows) {
-                unawaited(Process.start('rundll32', ['url.dll,FileProtocolHandler', url]));
+            onPressed: () async {
+              final target = url;
+              if (target == null) return;
+              // 三平台都走原生通道打开链接;失败则复制到剪贴板兜底。
+              if (!await EgWindow.openUrl(target)) {
+                await Clipboard.setData(ClipboardData(text: target));
+                if (dialogContext.mounted) _snack(t('update.openFailed'));
               }
             },
           ),
@@ -457,6 +461,13 @@ class _SettingsPageState extends State<SettingsPage> {
         EgPanel(
           child: Column(
             children: [
+              if (!Platform.isWindows)
+                _Row(
+                  title: app.langs.t('call.audio'),
+                  hint: app.langs.t('call.audioUnsupported'),
+                  ctl: EgTag('—', color: c.faint),
+                )
+              else ...[
               _Row(
                 title: app.langs.t('call.inputDevice'),
                 ctl: EgDropdown<int>(
@@ -487,6 +498,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
               ),
+              ],
             ],
           ),
         ),

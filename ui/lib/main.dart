@@ -22,6 +22,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final app = AppState();
   app.notifier = EgWindow.notify;
+  app.nativePickFile = EgWindow.pickFile;
+  app.nativePickSave = EgWindow.pickSave;
   EgWindow.initNativeEvents();
   EgWindow.onTrayVisibility = app.onTrayVisibilityChanged;
   EgWindow.onFilesDropped = app.onFilesDropped;

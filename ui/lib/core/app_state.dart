@@ -154,6 +154,9 @@ class AppState extends ChangeNotifier {
   bool trayHidden = false;
   String chatDropTarget = ''; // 聊天页当前会话目标,拖拽文件发给它(空=群发)
   void Function(String title, String body)? notifier;
+  // 系统文件对话框:非 Windows 平台由外壳注入原生通道实现(核心对话框仅 Windows)。
+  Future<String?> Function(String title)? nativePickFile;
+  Future<String?> Function(String title, String name)? nativePickSave;
 
   String? _sessionSavedKey;
   String? _historyRoomKey;
@@ -592,7 +595,11 @@ class AppState extends ChangeNotifier {
 
   // ---- 文件传输 ----
   // 系统原生对话框;取消返回 null。超时给足,用户可能慢慢找文件。
+  // 非 Windows 平台核心没有对话框实现,改走界面进程的原生通道。
   Future<String?> pickFile({String? title}) async {
+    if (!Platform.isWindows && nativePickFile != null) {
+      return nativePickFile!(title ?? langs.t('tr.pickTitle'));
+    }
     final ack = await bridge.request({
       'op': 'pick-file',
       'title': title ?? langs.t('tr.pickTitle'),
@@ -603,6 +610,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<String?> pickSave(String suggestedName) async {
+    if (!Platform.isWindows && nativePickSave != null) {
+      return nativePickSave!(langs.t('tr.saveTitle'), suggestedName);
+    }
     final ack = await bridge.request({
       'op': 'pick-save',
       'title': langs.t('tr.saveTitle'),
@@ -1112,8 +1122,11 @@ class AppState extends ChangeNotifier {
   }
 
   void applyChatRecall(String id, String fromIP) {
+    final now = DateTime.now().millisecondsSinceEpoch;
     for (final m in chatMessages) {
       if (m.id == id && m.fromIP == fromIP) {
+        // 与发送方界面同一把尺:超过 2 分钟(或时间戳明显来自未来)的撤回不生效。
+        if (now - m.ts > 120000 || m.ts > now + 300000) return;
         m.recalled = true;
         _saveChatHistory();
         return;
@@ -1252,8 +1265,17 @@ class AppState extends ChangeNotifier {
         ]);
         await f.parent.create(recursive: true);
         await f.writeAsString(dpapiProtect(data));
+        await _restrictPerms(f);
       } catch (_) {}
     });
+  }
+
+  // 非 Windows 平台记录只是 base64 明文(见 dpapi.dart),至少把文件权限收紧到仅本人可读。
+  static Future<void> _restrictPerms(File f) async {
+    if (Platform.isWindows) return;
+    try {
+      await Process.run('chmod', ['600', f.path]);
+    } catch (_) {}
   }
 
   void clearChatHistory() {

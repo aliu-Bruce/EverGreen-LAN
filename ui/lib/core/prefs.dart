@@ -120,6 +120,12 @@ class Prefs {
         'savedRole': savedRole,
         if (appearance != null) 'appearance': appearance,
       }));
+      // 文件里有(非 Windows 时明文的)房间码,权限收紧到仅本人可读写。
+      if (!Platform.isWindows) {
+        try {
+          await Process.run('chmod', ['600', f.path]);
+        } catch (_) {}
+      }
     } catch (_) {}
   }
 }

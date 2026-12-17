@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import UserNotifications
 
 // Fully frameless window: no AppKit title strip and no system border. Flutter
 // draws every pixel, including the title row and the rounded corners. The
@@ -15,6 +16,7 @@ class MainFlutterWindow: NSWindow {
 
   private var windowChannel: FlutterMethodChannel?
   private var dragOverlay: NSView?
+  private var cornerContainer: NSView?
   private var zoomedByUs = false
   private var frameBeforeZoom: NSRect?
 
@@ -34,7 +36,9 @@ class MainFlutterWindow: NSWindow {
 
     // Flutter's surface lives in a clipping container so the page itself
     // paints the rounded corners a borderless window no longer gets from AppKit.
-    let container = NSView(frame: flutterViewController.view.frame)
+    // DropView additionally accepts Finder file drops and forwards the paths.
+    let container = DropView(frame: flutterViewController.view.frame)
+    cornerContainer = container
     container.wantsLayer = true
     container.layer?.cornerRadius = Self.cornerRadius
     container.layer?.masksToBounds = true
@@ -96,6 +100,67 @@ class MainFlutterWindow: NSWindow {
         return
       }
       switch call.method {
+      case "hideToTray":
+        // No tray on macOS: order the window out. The Dock icon stays, and
+        // clicking it reopens via applicationShouldHandleReopen.
+        self.orderOut(nil)
+        result(nil)
+      case "showWindow":
+        NSApp.activate(ignoringOtherApps: true)
+        self.makeKeyAndOrderFront(nil)
+        result(nil)
+      case "quit":
+        result(nil)
+        NSApp.terminate(nil)
+      case "setCloseToTray":
+        // Accepted for parity with Windows; Dart drives hide/show directly.
+        result(nil)
+      case "setTrayLabels":
+        result(nil)
+      case "setCornerRadius":
+        if let radius = call.arguments as? NSNumber {
+          self.cornerContainer?.layer?.cornerRadius = CGFloat(radius.doubleValue)
+        }
+        result(nil)
+      case "openUrl":
+        guard let text = call.arguments as? String, let url = URL(string: text) else {
+          result(FlutterError(code: "bad_url", message: "url missing", details: nil))
+          return
+        }
+        NSWorkspace.shared.open(url)
+        result(nil)
+      case "notify":
+        let args = call.arguments as? [String: Any]
+        let content = UNMutableNotificationContent()
+        content.title = (args?["title"] as? String) ?? ""
+        content.body = (args?["body"] as? String) ?? ""
+        let request = UNNotificationRequest(
+          identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+        result(nil)
+      case "pickFile":
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let title = call.arguments as? String { panel.message = title }
+        if panel.runModal() == .OK, let url = panel.url {
+          result(url.path)
+        } else {
+          result(nil)
+        }
+      case "pickSave":
+        let panel = NSSavePanel()
+        let args = call.arguments as? [String: Any]
+        if let title = args?["title"] as? String { panel.message = title }
+        if let name = args?["name"] as? String, !name.isEmpty {
+          panel.nameFieldStringValue = name
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+          result(url.path)
+        } else {
+          result(nil)
+        }
       case "minimize":
         self.miniaturize(nil)
         result(nil)
@@ -130,6 +195,8 @@ class MainFlutterWindow: NSWindow {
         result(FlutterMethodNotImplemented)
       }
     }
+    (cornerContainer as? DropView)?.windowChannel = channel
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
   }
 
   // Borderless windows have no native zoom button, so keep the previous frame
@@ -158,8 +225,11 @@ class MainFlutterWindow: NSWindow {
     var top = original.maxY
     let mask: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp]
 
+    // Bounded wait: if the mouse-up is ever lost (focus change, fast switch)
+    // the loop exits instead of wedging the main thread forever. Continued
+    // dragging keeps generating events, each iteration re-arms the window.
     while let event = NSApp.nextEvent(
-      matching: mask, until: Date.distantFuture, inMode: .eventTracking, dequeue: true) {
+      matching: mask, until: Date(timeIntervalSinceNow: 60), inMode: .eventTracking, dequeue: true) {
       if event.type == .leftMouseUp { break }
       let now = NSEvent.mouseLocation
       let dx = now.x - start.x
@@ -185,6 +255,40 @@ class MainFlutterWindow: NSWindow {
       setFrame(NSRect(x: left, y: bottom, width: right - left, height: top - bottom),
                display: true)
     }
+  }
+}
+
+// Clipping container that also accepts file drops from Finder and forwards
+// the paths to Dart (filesDropped), mirroring Windows WM_DROPFILES.
+private final class DropView: NSView {
+  weak var windowChannel: FlutterMethodChannel?
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    registerForDraggedTypes([.fileURL])
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+    registerForDraggedTypes([.fileURL])
+  }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    return .copy
+  }
+
+  override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    return true
+  }
+
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    let urls = sender.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self], options: nil) as? [URL] ?? []
+    let paths = urls.map { $0.path }
+    if !paths.isEmpty {
+      windowChannel?.invokeMethod("filesDropped", arguments: paths)
+    }
+    return !paths.isEmpty
   }
 }
 

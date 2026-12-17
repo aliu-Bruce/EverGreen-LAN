@@ -29,15 +29,46 @@ class EgWindow {
   /// 标题栏总高:可视行高加上 macOS 让给系统的那一条。
   static double get titleBarHeight => EgTitleBar.height + reservedTopInset;
 
-  static Future<void> _send(String method, [Object? argument]) async {
+  /// 发送一条原生调用;返回原生是否受理。调用方对关键动作(隐藏到托盘、
+  /// 退出)要据此回退,别让未实现的平台把按钮点成摆设。
+  static Future<bool> _send(String method, [Object? argument]) async {
     try {
       await _channel.invokeMethod<void>(method, argument);
+      return true;
     } on PlatformException {
       // 原生侧未就绪时降级:窗口仍在,只是少了这条捷径。
+      return false;
     } on MissingPluginException {
       // 同上。
+      return false;
     }
   }
+
+  /// 打开外部链接(检查更新用);失败返回 false 供界面复制链接兜底。
+  static Future<bool> openUrl(String url) => _send('openUrl', url);
+
+  /// 系统文件选择(非 Windows 平台走原生通道;Windows 由核心对话框负责)。
+  static Future<String?> pickFile(String title) => _pick('pickFile', {'title': title});
+
+  /// 系统保存对话框;name 为建议文件名。
+  static Future<String?> pickSave(String title, String name) => _pick('pickSave', {'title': title, 'name': name});
+
+  static Future<String?> _pick(String method, Object? argument) async {
+    try {
+      return await _channel.invokeMethod<String>(method, argument);
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// 托盘菜单文案(Windows 托盘菜单用,随语言切换同步)。
+  static Future<void> setTrayLabels(String show, String quit) =>
+      _send('setTrayLabels', {'show': show, 'quit': quit});
+
+  /// 期望的窗口圆角(px,已按圆角缩放换算);原生能调的平台据此同步。
+  static Future<void> setCornerRadius(double radius) => _send('setCornerRadius', radius);
 
   static Future<void> minimize() => _send('minimize');
 
@@ -90,14 +121,14 @@ class EgWindow {
   /// 关闭窗口时隐藏到托盘(由设置项驱动;false 时关闭即退出)。
   static Future<void> setCloseToTray(bool v) => _send('setCloseToTray', v);
 
-  /// 隐藏窗口到托盘(主窗口保持运行,托盘图标出现)。
-  static Future<void> hideToTray() => _send('hideToTray');
+  /// 隐藏窗口到托盘(主窗口保持运行,托盘图标出现)。未实现时返回 false。
+  static Future<bool> hideToTray() => _send('hideToTray');
 
   /// 从托盘恢复主窗口。
-  static Future<void> showWindow() => _send('showWindow');
+  static Future<bool> showWindow() => _send('showWindow');
 
-  /// 无条件退出应用(绕过托盘隐藏)。
-  static Future<void> quitApp() => _send('quit');
+  /// 无条件退出应用(绕过托盘隐藏)。未实现时返回 false,调用方应回退到 close。
+  static Future<bool> quitApp() => _send('quit');
 
   /// 系统通知气泡(托盘图标上)。
   static Future<void> notify(String title, String body) =>
@@ -121,6 +152,8 @@ class EgTitleBar extends StatefulWidget {
 class _EgTitleBarState extends State<EgTitleBar> {
   bool _maximized = false;
   int? _backdrop;
+  String? _trayLabels;
+  double? _corner;
 
   @override
   void initState() {
@@ -131,12 +164,27 @@ class _EgTitleBarState extends State<EgTitleBar> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final c = Eg.of(context).c;
     // 主题切换后重新同步原生底色;同一颜色只发一次。
-    final bg = Eg.of(context).c.bg;
+    final bg = c.bg;
     final argb = bg.toARGB32();
-    if (argb == _backdrop) return;
-    _backdrop = argb;
-    unawaited(EgWindow.setBackdrop(bg));
+    if (argb != _backdrop) {
+      _backdrop = argb;
+      unawaited(EgWindow.setBackdrop(bg));
+    }
+    // 窗口圆角跟随圆角缩放(以标准 12px 为基数);变化才发。
+    final corner = c.r(12);
+    if (corner != _corner) {
+      _corner = corner;
+      unawaited(EgWindow.setCornerRadius(corner));
+    }
+    // 托盘菜单文案随语言同步一次。
+    final app = AppState.of(context);
+    final labels = '${app.langs.t('tray.show')}|${app.langs.t('tray.quit')}';
+    if (labels != _trayLabels) {
+      _trayLabels = labels;
+      unawaited(EgWindow.setTrayLabels(app.langs.t('tray.show'), app.langs.t('tray.quit')));
+    }
   }
 
   // 轮询跟随最大化状态:原生侧没有状态变化的上行事件。
@@ -200,8 +248,15 @@ class _EgTitleBarState extends State<EgTitleBar> {
                 _TitleButton(
                   icon: Symbols.close_rounded,
                   danger: true,
-                  // 关闭按钮默认隐藏到托盘(设置可改为直接退出)。
-                  onPress: () => app.prefs.closeToTray ? EgWindow.hideToTray() : EgWindow.close(),
+                  // 关闭按钮默认隐藏到托盘(设置可改为直接退出);
+                  // 当前平台没有托盘实现时回退到正常关闭,按钮不能点不动。
+                  onPress: () async {
+                    if (!app.prefs.closeToTray) {
+                      await EgWindow.close();
+                      return;
+                    }
+                    if (!await EgWindow.hideToTray()) await EgWindow.close();
+                  },
                 ),
               ],
             ),

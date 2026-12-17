@@ -21,6 +21,92 @@ constexpr int kMinWindowHeight = 640;
 // The custom title bar talks to this channel for buttons, dragging and resizing.
 static FlMethodChannel* window_channel = nullptr;
 
+// Close-to-tray state pushed from Dart; until the first sync the window
+// closes normally (the safe default on a platform with no tray icon here:
+// "hide" below means iconify to the taskbar/dock, where it can be restored).
+static bool close_to_tray_flag = false;
+static bool force_quit_flag = false;
+
+// Reads one string entry from a method-call argument map (borrowed pointer,
+// valid for the duration of the call handler).
+const gchar* map_string_arg(FlValue* args, const gchar* key) {
+  if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+    return nullptr;
+  }
+  const size_t count = fl_value_get_length(args);
+  for (size_t i = 0; i < count; i++) {
+    FlValue* k = fl_value_get_map_key(args, i);
+    if (k != nullptr && fl_value_get_type(k) == FL_VALUE_TYPE_STRING &&
+        g_str_equal(fl_value_get_string(k), key)) {
+      FlValue* v = fl_value_get_map_value(args, i);
+      if (v != nullptr && fl_value_get_type(v) == FL_VALUE_TYPE_STRING) {
+        return fl_value_get_string(v);
+      }
+    }
+  }
+  return nullptr;
+}
+
+void drag_data_received_cb(GtkWidget* widget, GdkDragContext* context, gint x,
+                           gint y, GtkSelectionData* data, guint info,
+                           guint time, gpointer user_data) {
+  (void)widget;
+  (void)x;
+  (void)y;
+  (void)info;
+  (void)user_data;
+  gtk_drag_finish(context, TRUE, FALSE, time);
+  if (window_channel == nullptr || data == nullptr) {
+    return;
+  }
+  const gchar* text =
+      reinterpret_cast<const gchar*>(gtk_selection_data_get_data(data));
+  if (text == nullptr) {
+    return;
+  }
+  GPtrArray* paths = g_ptr_array_new_with_free_func(g_free);
+  gchar** uris = g_strsplit(text, "\n", -1);
+  for (gint i = 0; uris[i] != nullptr; i++) {
+    gchar* uri = g_strstrip(uris[i]);
+    if (!g_str_has_prefix(uri, "file://")) {
+      continue;
+    }
+    g_autoptr(GError) error = nullptr;
+    gchar* path = g_filename_from_uri(uri, nullptr, &error);
+    if (path != nullptr) {
+      g_ptr_array_add(paths, path);
+    }
+  }
+  g_strfreev(uris);
+  if (paths->len > 0) {
+    g_ptr_array_add(paths, nullptr);
+    g_autoptr(FlValue) list =
+        fl_value_new_list_from_strv(
+            reinterpret_cast<const gchar* const*>(paths->pdata));
+    fl_method_channel_invoke_method(window_channel, "filesDropped", list,
+                                    nullptr, nullptr, nullptr);
+  }
+  g_ptr_array_free(paths, TRUE);
+}
+
+void setup_file_drop(GtkWidget* widget) {
+  static const GtkTargetEntry targets[] = {{"text/uri-list", 0, 0}};
+  gtk_drag_dest_set(widget, GTK_DEST_DEFAULT_ALL, targets, 1, GDK_ACTION_COPY);
+  g_signal_connect(widget, "drag-data-received",
+                   G_CALLBACK(drag_data_received_cb), nullptr);
+}
+
+gboolean window_delete_event_cb(GtkWidget* widget, GdkEvent* event,
+                                gpointer user_data) {
+  (void)event;
+  (void)user_data;
+  if (close_to_tray_flag && !force_quit_flag) {
+    gtk_window_iconify(GTK_WINDOW(widget));
+    return TRUE;
+  }
+  return FALSE;
+}
+
 // Reads the pointer position in root coordinates so a drag starts where the
 // user pressed, not where the window happens to sit.
 void current_pointer_position(gint* root_x, gint* root_y) {
@@ -134,6 +220,102 @@ void window_method_call_cb(FlMethodChannel* channel,
       }
       fl_method_call_respond_success(method_call, nullptr, &error);
     }
+  } else if (g_str_equal(method, "hideToTray")) {
+    // No tray icon on this platform: iconify to the taskbar/dock instead.
+    gtk_window_iconify(window);
+    fl_method_call_respond_success(method_call, nullptr, &error);
+  } else if (g_str_equal(method, "showWindow")) {
+    gtk_widget_show(GTK_WIDGET(window));
+    gtk_window_deiconify(window);
+    gtk_window_present(window);
+    fl_method_call_respond_success(method_call, nullptr, &error);
+  } else if (g_str_equal(method, "quit")) {
+    force_quit_flag = true;
+    fl_method_call_respond_success(method_call, nullptr, &error);
+    GtkApplication* app = gtk_window_get_application(window);
+    if (app != nullptr) {
+      g_application_quit(G_APPLICATION(app));
+    } else {
+      gtk_window_close(window);
+    }
+  } else if (g_str_equal(method, "setCloseToTray")) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
+      close_to_tray_flag = fl_value_get_bool(args);
+    }
+    fl_method_call_respond_success(method_call, nullptr, &error);
+  } else if (g_str_equal(method, "setTrayLabels") ||
+             g_str_equal(method, "setCornerRadius")) {
+    // Accepted for parity; neither a tray menu nor WM-owned corners need it.
+    fl_method_call_respond_success(method_call, nullptr, &error);
+  } else if (g_str_equal(method, "openUrl")) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_STRING) {
+      fl_method_call_respond_error(method_call, "bad_url", "url missing",
+                                   nullptr, &error);
+    } else if (gtk_show_uri_on_window(window, fl_value_get_string(args),
+                                      gtk_get_current_event_time(), &error)) {
+      fl_method_call_respond_success(method_call, nullptr, &error);
+    } else {
+      fl_method_call_respond_error(method_call, "open_failed",
+                                   error != nullptr ? error->message : "failed",
+                                   nullptr, &error);
+    }
+  } else if (g_str_equal(method, "notify")) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    const gchar* title = map_string_arg(args, "title");
+    const gchar* body = map_string_arg(args, "body");
+    gchar* prog = g_strdup("notify-send");
+    gchar* summary = g_strdup(title != nullptr ? title : "");
+    gchar* text = g_strdup(body != nullptr ? body : "");
+    gchar* argv[] = {prog, summary, text, nullptr};
+    g_autoptr(GError) spawn_error = nullptr;
+    g_spawn_async(nullptr, argv, nullptr,
+                  static_cast<GSpawnFlags>(G_SPAWN_SEARCH_PATH |
+                                           G_SPAWN_STDOUT_TO_DEV_NULL |
+                                           G_SPAWN_STDERR_TO_DEV_NULL),
+                  nullptr, nullptr, nullptr, &spawn_error);
+    g_free(prog);
+    g_free(summary);
+    g_free(text);
+    fl_method_call_respond_success(method_call, nullptr, &error);
+  } else if (g_str_equal(method, "pickFile") ||
+             g_str_equal(method, "pickSave")) {
+    const bool save = g_str_equal(method, "pickSave");
+    FlValue* args = fl_method_call_get_args(method_call);
+    const gchar* title = nullptr;
+    const gchar* name = nullptr;
+    if (save) {
+      title = map_string_arg(args, "title");
+      name = map_string_arg(args, "name");
+    } else if (args != nullptr &&
+               fl_value_get_type(args) == FL_VALUE_TYPE_STRING) {
+      title = fl_value_get_string(args);
+    }
+    GtkFileChooserNative* dialog = gtk_file_chooser_native_new(
+        title, window,
+        save ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN,
+        save ? "_Save" : "_Open", "_Cancel");
+    if (save && name != nullptr) {
+      gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), name);
+    }
+    const gint response = gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog));
+    gchar* path = nullptr;
+    if (response == GTK_RESPONSE_ACCEPT) {
+      GFile* file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+      if (file != nullptr) {
+        path = g_file_get_path(file);
+        g_object_unref(file);
+      }
+    }
+    g_object_unref(dialog);
+    if (path != nullptr) {
+      g_autoptr(FlValue) value = fl_value_new_string(path);
+      fl_method_call_respond_success(method_call, value, &error);
+      g_free(path);
+    } else {
+      fl_method_call_respond_success(method_call, nullptr, &error);
+    }
   } else {
     fl_method_call_respond_not_implemented(method_call, &error);
   }
@@ -162,6 +344,9 @@ void setup_window_channel(GtkWindow* window, FlView* view) {
                                             window_method_call_cb, window,
                                             nullptr);
   g_signal_connect(window, "destroy", G_CALLBACK(window_destroyed_cb), nullptr);
+  g_signal_connect(window, "delete-event",
+                   G_CALLBACK(window_delete_event_cb), nullptr);
+  setup_file_drop(GTK_WIDGET(view));
 }
 
 }  // namespace

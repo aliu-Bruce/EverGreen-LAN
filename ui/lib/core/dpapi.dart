@@ -1,5 +1,6 @@
 // 本地秘密保护:房间码与聊天记录文件用当前用户账户的 DPAPI 加密后落盘,
-// 密文只能在本机当前用户下解密;非 Windows 平台退回 base64(桌面端主线为 Windows)。
+// 密文只能在本机当前用户下解密。非 Windows 平台目前只有 base64 退化(不是加密),
+// 调用方必须把落盘文件权限收紧到仅本人可读;接回系统钥匙串前不要向用户承诺加密强度。
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
