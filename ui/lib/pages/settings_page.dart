@@ -959,7 +959,7 @@ class _SettingsPageState extends State<SettingsPage> {
           _settingRow(
             title: app.langs.t('set.themeWeight'),
             hint: app.langs.t('set.themeWeightHint'),
-            control: Switch(value: a.bold, onChanged: (v) => _update(app, bold: v)),
+            control: EgSwitch(value: a.bold, onChanged: (v) => _update(app, bold: v)),
           ),
 
           // 字号
