@@ -1,11 +1,13 @@
-// Package voice 实现房间内一对一语音通话的音频面:本机采集、μ-law 编码、
+// Package voice 实现房间内语音的音频面:本机采集、μ-law 编码、
 // 经 mesh 语音帧发送;收到对端帧先经抖动缓冲再解码播放。
+// 支持一对一通话与群语音频道两种对端集合,由上层信令决定启停。
 //
-// 信令(呼叫/应答/挂断)不在本包:走 chat 包的信令行,由上层状态机驱动本包启停。
+// 信令(呼叫/应答/挂断/频道进出)不在本包:走 chat 包的信令行,由上层状态机驱动本包启停。
 package voice
 
 import (
 	"errors"
+	"sort"
 	"sync"
 	"time"
 )
@@ -13,17 +15,24 @@ import (
 // FrameSamples 是 20ms 一帧在 8kHz 下的采样数。
 const FrameSamples = 160
 
-// Manager 持有一次通话的设备与抖动缓冲;一个时刻只服务一个对端。
+// DeviceInfo 是一个录音/放音设备(ID 为系统设备序号,-1 表示系统默认)。
+type DeviceInfo struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// Manager 持有一次通话的设备与抖动缓冲;服务一个对端(1 对 1)或一组对端(群频道)。
 type Manager struct {
 	sendFn func(seq uint16, audio []byte) error
 
-	mu     sync.Mutex
-	peer   string
-	active bool
-	muted  bool
-	dev    *pcmDevice
-	jb     *jitterBuffer
-	seq    uint16
+	mu        sync.Mutex
+	peers     map[string]bool
+	active    bool
+	muted     bool
+	dev       *pcmDevice
+	jb        *jitterBuffer
+	seq       uint16
+	lastHeard map[string]time.Time
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -31,11 +40,43 @@ type Manager struct {
 
 // New 构造语音管理器;sendFn 把编码好的帧经 mesh 发出(序号由本包维护)。
 func New(sendFn func(seq uint16, audio []byte) error) *Manager {
-	return &Manager{sendFn: sendFn}
+	return &Manager{sendFn: sendFn, peers: map[string]bool{}, lastHeard: map[string]time.Time{}}
 }
 
-// Start 为对端 peer 打开录音与放音设备并开始收发。
-func (m *Manager) Start(peer string) error {
+// newPcmDevice 打开系统默认设备(供冒烟测试与无选择场景)。
+func newPcmDevice() (*pcmDevice, error) { return newPcmDeviceAt(-1, -1) }
+
+// Start 为单个对端打开设备并开始收发;inID/outID 为设备序号,-1 表示系统默认。
+func (m *Manager) Start(peer string, inID, outID int) error {
+	return m.startWith([]string{peer}, inID, outID)
+}
+
+// StartChannel 为群语音频道打开设备;peers 是频道内其余成员的隧道 IP 集合。
+func (m *Manager) StartChannel(peers []string, inID, outID int) error {
+	return m.startWith(peers, inID, outID)
+}
+
+// SetPeers 更新频道成员集合(频道内有人加入/离开时由上层同步)。
+func (m *Manager) SetPeers(peers []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.active {
+		return
+	}
+	m.peers = peerSet(peers)
+}
+
+func peerSet(list []string) map[string]bool {
+	out := make(map[string]bool, len(list))
+	for _, ip := range list {
+		if ip != "" {
+			out[ip] = true
+		}
+	}
+	return out
+}
+
+func (m *Manager) startWith(peers []string, inID, outID int) error {
 	m.mu.Lock()
 	if m.active {
 		m.mu.Unlock()
@@ -43,14 +84,16 @@ func (m *Manager) Start(peer string) error {
 	}
 	m.mu.Unlock()
 
-	dev, err := newPcmDevice()
+	dev, err := newPcmDeviceAt(inID, outID)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
 	m.dev = dev
 	m.jb = newJitterBuffer()
-	m.peer = peer
+	m.peers = peerSet(peers)
+	m.lastHeard = map[string]time.Time{}
+	m.muted = false
 	m.seq = 0
 	m.active = true
 	m.stopCh = make(chan struct{})
@@ -75,18 +118,37 @@ func (m *Manager) Start(peer string) error {
 	return nil
 }
 
-// Play 把对端的一帧语音喂给抖动缓冲;非通话对端或未通话时静默丢弃。
+// Play 把对端的一帧语音喂给抖动缓冲;不属于当前通话/频道对端时静默丢弃。
 func (m *Manager) Play(fromIP string, seq uint16, audio []byte) {
 	m.mu.Lock()
-	if !m.active || fromIP != m.peer {
+	if !m.active || !m.peers[fromIP] {
 		m.mu.Unlock()
 		return
 	}
+	if m.lastHeard == nil {
+		m.lastHeard = map[string]time.Time{}
+	}
+	m.lastHeard[fromIP] = time.Now()
 	jb := m.jb
 	m.mu.Unlock()
 	if jb != nil {
 		jb.Push(seq, audio)
 	}
+}
+
+// Speaking 返回最近 400ms 内有语音帧到达的对端 IP 列表(供说话指示)。
+func (m *Manager) Speaking() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	out := []string{}
+	for ip, t := range m.lastHeard {
+		if now.Sub(t) < 400*time.Millisecond {
+			out = append(out, ip)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // SetMuted 静音本机麦克风(停发、不停收)。
@@ -104,7 +166,8 @@ func (m *Manager) Stop() {
 		return
 	}
 	m.active = false
-	m.peer = ""
+	m.peers = map[string]bool{}
+	m.lastHeard = map[string]time.Time{}
 	close(m.stopCh)
 	dev := m.dev
 	m.dev = nil
@@ -157,7 +220,6 @@ type jitterBuffer struct {
 	frames  map[uint16][]byte
 	next    uint16
 	started bool
-	primed  bool
 }
 
 func newJitterBuffer() *jitterBuffer {

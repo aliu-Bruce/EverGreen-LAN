@@ -52,6 +52,7 @@ import (
 	"net"
 	"os"
 	"os/user"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -95,27 +96,34 @@ func DefaultName() string {
 // request 是界面发来的一条请求;缺省字段由核心补齐。
 // ID 由界面侧生成,核心原样带回,用于异步应答的关联。
 type request struct {
-	Op       string `json:"op"`
-	ID       string `json:"id"`
-	Code     string `json:"code"`
-	Name     string `json:"name"`
-	Peer     string `json:"peer"`
-	Listen   int    `json:"listen"`
-	Adapter  string `json:"adapter"`
-	MTU      int    `json:"mtu"`
-	CIDR     string `json:"cidr"`
-	Addr     string `json:"addr"`
-	Token    string `json:"token"`
-	Server   string `json:"server"`
-	To       string `json:"to"`
-	Path     string `json:"path"`
-	Transfer string `json:"transfer"`
-	Reason   string `json:"reason"`
-	Title    string `json:"title"`
-	Text     string `json:"text"`
-	Accept   bool   `json:"accept"`
-	Muted    bool   `json:"muted"`
-	Rotate   bool   `json:"rotate"`
+	Op       string   `json:"op"`
+	ID       string   `json:"id"`
+	Code     string   `json:"code"`
+	Name     string   `json:"name"`
+	Peer     string   `json:"peer"`
+	Listen   int      `json:"listen"`
+	Adapter  string   `json:"adapter"`
+	MTU      int      `json:"mtu"`
+	CIDR     string   `json:"cidr"`
+	Addr     string   `json:"addr"`
+	Token    string   `json:"token"`
+	Server   string   `json:"server"`
+	To       string   `json:"to"`
+	Path     string   `json:"path"`
+	Transfer string   `json:"transfer"`
+	Reason   string   `json:"reason"`
+	Title    string   `json:"title"`
+	Text     string   `json:"text"`
+	Accept   bool     `json:"accept"`
+	Muted    bool     `json:"muted"`
+	Rotate   bool     `json:"rotate"`
+	Enabled  bool     `json:"enabled"`
+	Pub      string   `json:"pub"`
+	MsgID    string   `json:"msgId"`
+	Join     bool     `json:"join"`
+	Peers    []string `json:"peers"`
+	InDev    *int     `json:"inDev"`
+	OutDev   *int     `json:"outDev"`
 }
 
 // 平台能力以函数变量注入:生产走真实实现,测试可换成不建网卡的假设备。
@@ -163,12 +171,22 @@ type Bridge struct {
 	callPeerIP   string
 	callPeerName string
 	callTimer    *time.Timer
+
+	audioInID  int // 本机录音设备序号,-1 = 系统默认(界面点击呼叫时传入)
+	audioOutID int
+
+	vcMu            sync.Mutex
+	voiceChannel    bool            // 本机是否在群语音频道内
+	vcMembers       map[string]bool // 频道成员隧道 IP 集合(含本机)
+	requireApproval bool            // 房主入房审批开关(由 b.mu 守护)
 }
+
+const bridgeVersion = "0.1.0-dev"
 
 // Run 从 in 逐行读请求、向 out 写应答,直到输入关闭;
 // 返回前打扫房间,保证不留虚拟网卡与监听。
 func Run(in io.Reader, out io.Writer) error {
-	b := &Bridge{in: in, state: "idle", quit: make(chan struct{})}
+	b := &Bridge{in: in, state: "idle", quit: make(chan struct{}), audioInID: -1, audioOutID: -1, vcMembers: map[string]bool{}}
 	b.voice = voice.New(b.sendVoiceFrame)
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
@@ -290,6 +308,22 @@ func (b *Bridge) dispatch(line string) {
 		b.opKickMember(req)
 	case "mute-member":
 		b.opMuteMember(req)
+	case "set-require-approval":
+		b.opSetRequireApproval(req)
+	case "approvals":
+		b.opApprovals(req)
+	case "approve-join":
+		b.opApproveJoin(req)
+	case "chat-recall":
+		b.opChatRecall(req)
+	case "voice-channel":
+		b.opVoiceChannel(req)
+	case "voice-speaking":
+		b.opVoiceSpeaking(req)
+	case "audio-devices":
+		b.opAudioDevices(req)
+	case "diagnostics":
+		go b.opDiagnostics(req)
 	default:
 		b.errID(req.ID, "未知操作 %q", req.Op)
 	}
@@ -477,6 +511,18 @@ func (b *Bridge) opStartHost(req request) {
 		b.errID(req.ID, "房间初始化失败: %v", err)
 		return
 	}
+	h.SetPendingCallback(func(pub, name string) {
+		b.send(map[string]any{"type": "event", "name": "join-request", "pub": pub, "peerName": name})
+	})
+	h.SetMembersChangedCallback(func() {
+		b.mu.Lock()
+		mgr := b.chat
+		b.mu.Unlock()
+		if mgr != nil {
+			mgr.BroadcastRoster()
+		}
+		b.send(map[string]any{"type": "event", "name": "members-changed"})
+	})
 	h.Start()
 	// 房间已起:停发现监听,改由本机播报,避免自己发现自己
 	b.stopDiscoveryLocked()
@@ -577,6 +623,7 @@ func (b *Bridge) opJoin(req request) {
 		b.roomName = name
 		g.SetVoiceSink(b.onVoiceFrame)
 		go b.acceptLoop(g.Flow(), xfer, b.chat)
+		g.StartHeartbeat()
 		b.mu.Unlock()
 		go b.chat.ConnectHub()
 		go b.pumpOut(dev, g)
@@ -919,6 +966,11 @@ func (b *Bridge) onChatEvent(e chat.Event) {
 		b.emitChatMsg(m)
 	case "call":
 		b.handleCallSignal(e.Call)
+	case "recall":
+		b.send(map[string]any{
+			"type": "event", "name": "chat-recall",
+			"id": e.RecallID, "from": e.RecallFromIP, "to": e.RecallToIP,
+		})
 	case "roster":
 		list := make([]map[string]any, 0, len(e.Roster))
 		for _, r := range e.Roster {
@@ -990,7 +1042,7 @@ func (b *Bridge) startVoiceLocked() bool {
 		b.voice = voice.New(b.sendVoiceFrame)
 	}
 	b.setRoutePeer(b.callPeerIP)
-	if err := b.voice.Start(b.callPeerIP); err != nil {
+	if err := b.voice.Start(b.callPeerIP, b.audioInID, b.audioOutID); err != nil {
 		b.setRoutePeer("")
 		b.callPhase = "idle"
 		b.callPeerIP = ""
@@ -1023,7 +1075,40 @@ func (b *Bridge) handleCallSignal(sig chat.CallSignal) {
 		case "reject", "busy", "hangup":
 			host.ClearVoicePair(sig.FromIP)
 			host.ClearVoicePair(sig.ToIP)
+		case "channel-join":
+			host.SetVoiceChannelMember(sig.FromIP, true)
+		case "channel-leave":
+			host.SetVoiceChannelMember(sig.FromIP, false)
 		}
+	}
+	// 群频道进出是广播信令(ToIP 为空):更新本端频道集合并上报界面。
+	if sig.Action == "channel-join" || sig.Action == "channel-leave" {
+		joined := sig.Action == "channel-join"
+		b.vcMu.Lock()
+		if b.vcMembers == nil {
+			b.vcMembers = map[string]bool{}
+		}
+		if joined {
+			b.vcMembers[sig.FromIP] = true
+		} else {
+			delete(b.vcMembers, sig.FromIP)
+		}
+		members := b.vcMemberListLocked()
+		selfIn := b.voiceChannel
+		b.vcMu.Unlock()
+		if selfIn && b.voice != nil {
+			b.voice.SetPeers(b.vcPeersLocked(self))
+		}
+		fields := map[string]any{
+			"type": "event", "name": "voice-channel", "members": members,
+		}
+		if joined {
+			fields["joined"] = sig.FromIP
+		} else {
+			fields["left"] = sig.FromIP
+		}
+		b.send(fields)
+		return
 	}
 	if sig.ToIP != self {
 		return
@@ -1095,6 +1180,12 @@ func (b *Bridge) sendVoiceFrame(seq uint16, audio []byte) error {
 	host, guest, peer := b.routeHost, b.routeGuest, b.routePeer
 	b.routeMu.Unlock()
 	if host != nil {
+		b.vcMu.Lock()
+		inChannel := b.voiceChannel
+		b.vcMu.Unlock()
+		if inChannel {
+			return host.SendVoiceChannel(seq, audio)
+		}
 		if peer == "" {
 			return errors.New("voice: 无通话对端")
 		}
@@ -1178,6 +1269,7 @@ func (b *Bridge) opCallInvite(req request) {
 		return
 	}
 	name := b.lookupPeerName(req.Peer)
+	b.applyAudioDevs(req)
 	b.callMu.Lock()
 	if b.callPhase != "idle" {
 		b.callMu.Unlock()
@@ -1214,6 +1306,7 @@ func (b *Bridge) opCallRespond(req request) {
 		b.errID(req.ID, "未在房间中")
 		return
 	}
+	b.applyAudioDevs(req)
 	b.callMu.Lock()
 	defer b.callMu.Unlock()
 	if b.callPhase != "incoming" {
@@ -1271,6 +1364,281 @@ func (b *Bridge) opCallMute(req request) {
 		b.voice.SetMuted(req.Muted)
 	}
 	b.send(map[string]any{"type": "ok", "id": req.ID, "muted": req.Muted})
+}
+
+// vcMemberListLocked 持 vcMu 时取频道成员列表。
+func (b *Bridge) vcMemberListLocked() []string {
+	out := make([]string, 0, len(b.vcMembers))
+	for ip := range b.vcMembers {
+		out = append(out, ip)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// vcPeersLocked 持 vcMu 时取频道内除自己外的成员(语音播放白名单)。
+func (b *Bridge) vcPeersLocked(selfIP string) []string {
+	out := []string{}
+	for ip := range b.vcMembers {
+		if ip != selfIP {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+func (b *Bridge) applyAudioDevs(req request) {
+	b.callMu.Lock()
+	defer b.callMu.Unlock()
+	if req.InDev != nil {
+		b.audioInID = *req.InDev
+	}
+	if req.OutDev != nil {
+		b.audioOutID = *req.OutDev
+	}
+}
+
+// opSetRequireApproval 房主开关入房审批(本场会话级)。
+func (b *Bridge) opSetRequireApproval(req request) {
+	b.mu.Lock()
+	host, state := b.host, b.state
+	if state == "hosting" && host != nil {
+		b.requireApproval = req.Enabled
+	}
+	b.mu.Unlock()
+	if state != "hosting" || host == nil {
+		b.errID(req.ID, "只有房主可以设置入房审批")
+		return
+	}
+	host.SetRequireApproval(req.Enabled)
+	b.send(map[string]any{"type": "ok", "id": req.ID, "enabled": req.Enabled})
+}
+
+// opApprovals 列出待批准的入房请求(房主审批面板轮询)。
+func (b *Bridge) opApprovals(req request) {
+	b.mu.Lock()
+	host, state := b.host, b.state
+	b.mu.Unlock()
+	list := []mesh.PendingInfo{}
+	if state == "hosting" && host != nil {
+		list = host.PendingApprovals()
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "list": list, "requireApproval": b.requireApprovalLocked()})
+}
+
+func (b *Bridge) requireApprovalLocked() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.requireApproval
+}
+
+// opApproveJoin 房主批准/拒绝一条入房请求。
+func (b *Bridge) opApproveJoin(req request) {
+	b.mu.Lock()
+	host, state := b.host, b.state
+	b.mu.Unlock()
+	if state != "hosting" || host == nil {
+		b.errID(req.ID, "只有房主可以审批入房")
+		return
+	}
+	host.Approve(req.Pub, req.Accept)
+	b.send(map[string]any{"type": "ok", "id": req.ID, "pub": req.Pub, "accept": req.Accept})
+}
+
+// opChatRecall 请求撤回自己的一条消息(按原投递范围转发撤回信令)。
+func (b *Bridge) opChatRecall(req request) {
+	b.mu.Lock()
+	mgr := b.chat
+	self := b.selfIPLocked()
+	b.mu.Unlock()
+	if mgr == nil {
+		b.errID(req.ID, "未在房间中")
+		return
+	}
+	if err := mgr.SendRecall(req.To, req.MsgID); err != nil {
+		b.errID(req.ID, "撤回失败: %v", err)
+		return
+	}
+	b.send(map[string]any{
+		"type": "event", "name": "chat-recall",
+		"id": req.MsgID, "from": self, "to": req.To,
+	})
+	b.send(map[string]any{"type": "ok", "id": req.ID})
+}
+
+// opVoiceChannel 加入/离开群语音频道。
+func (b *Bridge) opVoiceChannel(req request) {
+	b.mu.Lock()
+	mgr, state, host := b.chat, b.state, b.host
+	self := b.selfIPLocked()
+	b.mu.Unlock()
+	if mgr == nil || state == "idle" {
+		b.errID(req.ID, "未在房间中")
+		return
+	}
+	b.vcMu.Lock()
+	selfIn := b.voiceChannel
+	b.vcMu.Unlock()
+	if !req.Join {
+		if !selfIn {
+			b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended"})
+			return
+		}
+		_ = mgr.SendCall("", "channel-leave")
+		if state == "hosting" && host != nil {
+			host.SetVoiceChannelMember(self, false)
+		}
+		if b.voice != nil {
+			b.voice.Stop()
+		}
+		b.vcMu.Lock()
+		b.voiceChannel = false
+		b.vcMembers = map[string]bool{}
+		b.vcMu.Unlock()
+		b.send(map[string]any{"type": "event", "name": "voice-channel", "left": self, "members": []string{}})
+		b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended"})
+		return
+	}
+	if selfIn {
+		b.vcMu.Lock()
+		members := b.vcMemberListLocked()
+		b.vcMu.Unlock()
+		b.send(map[string]any{"type": "ok", "id": req.ID, "state": "channel", "members": members})
+		return
+	}
+	b.callMu.Lock()
+	busy := b.callPhase != "" && b.callPhase != "idle"
+	b.callMu.Unlock()
+	if busy {
+		b.errID(req.ID, "已有通话进行中")
+		return
+	}
+	b.applyAudioDevs(req)
+	peers := []string{}
+	for _, ip := range req.Peers {
+		if ip != "" && ip != self {
+			peers = append(peers, ip)
+		}
+	}
+	if b.voice == nil {
+		b.voice = voice.New(b.sendVoiceFrame)
+	}
+	b.callMu.Lock()
+	inID, outID := b.audioInID, b.audioOutID
+	b.callMu.Unlock()
+	if err := b.voice.StartChannel(peers, inID, outID); err != nil {
+		b.errID(req.ID, "打开音频设备失败: %v", err)
+		return
+	}
+	b.vcMu.Lock()
+	b.voiceChannel = true
+	if b.vcMembers == nil {
+		b.vcMembers = map[string]bool{}
+	}
+	for _, ip := range req.Peers {
+		if ip != "" {
+			b.vcMembers[ip] = true
+		}
+	}
+	b.vcMembers[self] = true
+	members := b.vcMemberListLocked()
+	b.vcMu.Unlock()
+	if state == "hosting" && host != nil {
+		host.SetVoiceChannelMember(self, true)
+	}
+	_ = mgr.SendCall("", "channel-join")
+	b.send(map[string]any{"type": "event", "name": "voice-channel", "joined": self, "members": members})
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "channel", "members": members})
+}
+
+// opVoiceSpeaking 回报最近有发声的对端列表(说话指示轮询)。
+func (b *Bridge) opVoiceSpeaking(req request) {
+	speaking := []string{}
+	if b.voice != nil {
+		speaking = b.voice.Speaking()
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "speaking": speaking})
+}
+
+// opAudioDevices 列出系统录音/放音设备。
+func (b *Bridge) opAudioDevices(req request) {
+	ins, outs := voice.ListDevices()
+	b.send(map[string]any{"type": "ok", "id": req.ID, "ins": ins, "outs": outs})
+}
+
+// opDiagnostics 一键自检:权限、端口绑定、公网映射与到成员的往返/丢包。
+func (b *Bridge) opDiagnostics(req request) {
+	b.mu.Lock()
+	state, self, host, guest := b.state, b.self, b.host, b.guest
+	b.mu.Unlock()
+
+	diag := map[string]any{
+		"version":    bridgeVersion,
+		"admin":      elevate.Admin(),
+		"canElevate": elevate.Available(),
+		"state":      state,
+		"self":       self,
+		"bindOk":     diagBindOk(),
+		"stunOk":     false,
+		"stunAddr":   "",
+		"stunMs":     int64(0),
+		"members":    []any{},
+	}
+	server := req.Server
+	if server == "" {
+		server = "stun.cloudflare.com:3478"
+	}
+	if norm, err := stun.NormalizeServer(server); err == nil {
+		start := time.Now()
+		if addr, perr := stun.Probe(norm, 3*time.Second); perr == nil {
+			diag["stunOk"] = true
+			diag["stunAddr"] = addr.String()
+			diag["stunMs"] = time.Since(start).Milliseconds()
+		}
+	}
+	type probeFn func() (time.Duration, error)
+	measure := func(fn probeFn) (int64, int) {
+		okCount := 0
+		var total time.Duration
+		for i := 0; i < 3; i++ {
+			if d, err := fn(); err == nil {
+				okCount++
+				total += d
+			}
+		}
+		if okCount == 0 {
+			return 0, 100
+		}
+		return total.Milliseconds() / int64(okCount), (3 - okCount) * 100 / 3
+	}
+	members := []any{}
+	if state == "hosting" && host != nil {
+		for _, m := range host.Members() {
+			ip := m.IP
+			ms, loss := measure(func() (time.Duration, error) {
+				return host.ProbeMemberTimeout(ip, 900*time.Millisecond)
+			})
+			members = append(members, map[string]any{"ip": ip, "name": m.Name, "ms": ms, "loss": loss})
+		}
+	} else if state == "joined" && guest != nil {
+		ms, loss := measure(func() (time.Duration, error) {
+			return guest.Probe("", 900*time.Millisecond)
+		})
+		members = append(members, map[string]any{
+			"ip": guest.HostIP().String(), "name": guest.HostName(), "ms": ms, "loss": loss,
+		})
+	}
+	diag["members"] = members
+	b.send(map[string]any{"type": "ok", "id": req.ID, "diag": diag})
+}
+
+func diagBindOk() bool {
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{Port: 0})
+	if err != nil {
+		return false
+	}
+	_ = pc.Close()
+	return true
 }
 
 func (b *Bridge) isMutedIP(ip string) bool {
@@ -1424,6 +1792,11 @@ func (b *Bridge) teardownLocked() {
 	b.callPeerIP = ""
 	b.callPeerName = ""
 	b.callMu.Unlock()
+	b.vcMu.Lock()
+	b.voiceChannel = false
+	b.vcMembers = map[string]bool{}
+	b.vcMu.Unlock()
+	b.requireApproval = false // teardownLocked 调用方已持有 b.mu
 	if b.voice != nil {
 		b.voice.Stop()
 	}

@@ -32,11 +32,15 @@ const (
 	kickMagic   = "EGLANK1" // 主机 → 成员(加密):被房主移出房间,成员据此收尾退出
 	// 延迟探测与语音帧同为加密短帧;ping/pong 长度固定 19 字节(< 最小 IP 包),
 	// 语音帧带独立魔数前缀,在 IP 转发之前识别。
-	pingMagic  = "EGLANQ1" // 探测请求:nonce(8) + 目标隧道地址(4,零地址=探测主机自身)
-	pongMagic  = "EGLANP2" // 探测回音:nonce(8) + 回音方隧道地址(4)
-	voiceMagic = "EGV1"    // 语音帧:发送方地址(4) + 序号(2) + μ-law 音频
+	pingMagic   = "EGLANQ1" // 探测请求:nonce(8) + 目标隧道地址(4,零地址=探测主机自身)
+	pongMagic   = "EGLANP2" // 探测回音:nonce(8) + 回音方隧道地址(4)
+	rejectMagic = "EGLANJ2" // 主机 → 成员(加密):入房审批被拒绝
+	voiceMagic  = "EGV1"    // 语音帧:发送方地址(4) + 序号(2) + μ-law 音频
 
 	pingTimeout = 2500 * time.Millisecond
+	// 成员心跳与陈旧清理:成员每 5 秒发一次探测帧保活,主机 25 秒无任何帧即判离线。
+	heartbeatInterval = 5 * time.Second
+	memberStaleAfter  = 25 * time.Second
 
 	nameMax    = 32
 	pendingTTL = 10 * time.Second
@@ -117,6 +121,7 @@ type Guest struct {
 
 	voiceMu   sync.RWMutex
 	voiceSink func(fromIP string, seq uint16, audio []byte)
+	hbStop    chan struct{}
 	closeOnce sync.Once
 }
 
@@ -192,6 +197,10 @@ func DialGuest(addr string, psk []byte, id *crypto.Identity, name string, timeou
 		if err != nil {
 			continue
 		}
+		if isReject(payload) {
+			pc.Close()
+			return nil, fmt.Errorf("mesh: 房主拒绝了加入请求")
+		}
 		ip, prefix, ok := parseAssign(payload)
 		if !ok {
 			continue
@@ -203,6 +212,7 @@ func DialGuest(addr string, psk []byte, id *crypto.Identity, name string, timeou
 			pub:         append([]byte(nil), hpub...),
 			hostName:    clipName(hostName),
 			pingPending: map[[8]byte]chan struct{}{},
+			hbStop:      make(chan struct{}),
 			selfNet:     &net.IPNet{IP: cloneIP, Mask: net.CIDRMask(prefix, 32)},
 		}
 		g.flow = stream.NewSession(guestFlow{g})
@@ -369,11 +379,36 @@ func (g *Guest) SendVoice(seq uint16, audio []byte) error {
 	return nil
 }
 
+// StartHeartbeat 启动心跳:每 5 秒向主机发一帧探测,主机据此判断成员存活。
+// 入房成功后由桥接层调用;Close 后自动停止。
+func (g *Guest) StartHeartbeat() {
+	if g.hbStop == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(heartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-g.hbStop:
+				return
+			case <-ticker.C:
+				var nonce [8]byte
+				_, _ = rand.Read(nonce[:])
+				_, _ = g.pc.WriteToUDP(g.sess.Seal(packPing(pingMagic, nonce, nil)), g.remote)
+			}
+		}
+	}()
+}
+
 // Close 通知主机撤销自己的名册记录,然后关闭套接字与全部流。
 // 主机在入房证明通过时就已把成员写入名册;不通知会让失败重连逐个留下幽灵成员。
 func (g *Guest) Close() error {
 	var err error
 	g.closeOnce.Do(func() {
+		if g.hbStop != nil {
+			close(g.hbStop)
+		}
 		if g.flow != nil {
 			g.flow.Close()
 		}
@@ -418,6 +453,10 @@ func isLeave(payload []byte) bool {
 
 func isKick(payload []byte) bool {
 	return len(payload) == len(kickMagic) && string(payload) == kickMagic
+}
+
+func isReject(payload []byte) bool {
+	return len(payload) == len(rejectMagic) && string(payload) == rejectMagic
 }
 
 // packPing 打包探测帧(请求/回音共用形状):魔数 + 8 字节 nonce + 地址(空地址填零)。
@@ -500,13 +539,14 @@ func isFlood(dst net.IP, sub *net.IPNet) bool {
 
 // member 是主机关心的单个成员;pend 期间未通过入房证明,不占地址。
 type member struct {
-	addr *net.UDPAddr
-	pub  string
-	sess *crypto.Session
-	name string
-	ip   net.IP
-	at   time.Time
-	pend bool
+	addr     *net.UDPAddr
+	pub      string
+	sess     *crypto.Session
+	name     string
+	ip       net.IP
+	at       time.Time
+	pend     bool
+	awaiting bool // 已交入房证明、等房主批准(仅 requireApproval 时)
 }
 
 // Host 是房间主端:掌管地址池,凭入房证明验证成员,在成员之间转发 IP 包。
@@ -538,10 +578,18 @@ type Host struct {
 	probes  map[[8]byte]chan struct{} // 主机主动探测的等待者
 	relays  map[[8]byte]string        // 代成员转探的 nonce → 发起成员 IP
 
-	voiceMu    sync.RWMutex
-	voicePairs map[string]string // 成员 IP ↔ 通话对方 IP(主机 IP 表示与主机通话)
-	mutedPeers map[string]bool   // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
-	voiceSink  func(fromIP string, seq uint16, audio []byte)
+	voiceMu      sync.RWMutex
+	voicePairs   map[string]string // 成员 IP ↔ 通话对方 IP(主机 IP 表示与主机通话)
+	mutedPeers   map[string]bool   // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
+	voiceSink    func(fromIP string, seq uint16, audio []byte)
+	voiceChannel map[string]bool // 群语音频道成员 IP 集合(含主机自)
+
+	// 入房审批(由 h.mu 守护):开启后 pend 成员须经房主批准才分配地址。
+	requireApproval  bool
+	approvals        map[string]bool
+	denied           map[string]bool
+	onPending        func(pub, name string)
+	onMembersChanged func()
 }
 
 // NewHost 绑定端口并构造主机;调用 Start 开始收包。
@@ -570,14 +618,17 @@ func NewHostOn(pc *net.UDPConn, psk []byte, id *crypto.Identity, name, cidr stri
 		pc: pc, psk: psk, id: id, name: clipName(name),
 		subnet: ipnet, selfIP: selfIP,
 		byAddr: map[string]*member{}, byPub: map[string]*member{}, byIP: map[string]*member{},
-		next:       2,
-		stuns:      map[stun.TransactionID]stunPending{},
-		probes:     map[[8]byte]chan struct{}{},
-		relays:     map[[8]byte]string{},
-		voicePairs: map[string]string{},
-		mutedPeers: map[string]bool{},
-		localOut:   make(chan []byte, 256),
-		done:       make(chan struct{}),
+		next:         2,
+		stuns:        map[stun.TransactionID]stunPending{},
+		probes:       map[[8]byte]chan struct{}{},
+		relays:       map[[8]byte]string{},
+		voicePairs:   map[string]string{},
+		mutedPeers:   map[string]bool{},
+		voiceChannel: map[string]bool{},
+		approvals:    map[string]bool{},
+		denied:       map[string]bool{},
+		localOut:     make(chan []byte, 256),
+		done:         make(chan struct{}),
 	}
 	h.flow = stream.NewSession(hostFlow{h})
 	return h, nil
@@ -606,9 +657,51 @@ func (h *Host) Flow() *stream.Session { return h.flow }
 // SelfIP 返回主机在房间内的隧道地址。
 func (h *Host) SelfIP() net.IP { return append(net.IP(nil), h.selfIP...) }
 
-// Start 启动接收循环,直到 Close 或套接字出错。
+// Start 启动接收循环与陈旧成员清理,直到 Close 或套接字出错。
 func (h *Host) Start() {
 	go h.loop()
+	go h.pruneLoop()
+}
+
+func (h *Host) pruneLoop() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.done:
+			return
+		case <-ticker.C:
+			h.pruneStale()
+		}
+	}
+}
+
+// pruneStale 清理超过阈值无任何帧的正式成员(崩溃/断网幽灵成员)。
+func (h *Host) pruneStale() {
+	now := time.Now()
+	var stale []*member
+	h.mu.RLock()
+	for _, m := range h.byIP {
+		if !m.pend && now.Sub(m.at) > memberStaleAfter {
+			stale = append(stale, m)
+		}
+	}
+	h.mu.RUnlock()
+	if len(stale) == 0 {
+		return
+	}
+	for _, m := range stale {
+		h.removeMember(m)
+	}
+	if h.onMembersChanged != nil {
+		h.onMembersChanged()
+	}
+}
+
+func (h *Host) touchMember(m *member) {
+	h.mu.Lock()
+	m.at = time.Now()
+	h.mu.Unlock()
 }
 
 func (h *Host) loop() {
@@ -641,11 +734,30 @@ func (h *Host) handle(from *net.UDPAddr, frame []byte) {
 	if err != nil {
 		return // 无效帧
 	}
+	h.touchMember(m)
 	if m.pend {
 		if !isReady(payload) {
 			return // 入房前只认入房证明
 		}
+		h.mu.Lock()
+		if h.requireApproval && !h.approvals[m.pub] {
+			if h.denied[m.pub] {
+				h.mu.Unlock()
+				h.rawSend(m, []byte(rejectMagic))
+				return
+			}
+			already := m.awaiting
+			m.awaiting = true
+			cb := h.onPending
+			pub, name := m.pub, m.name
+			h.mu.Unlock()
+			if !already && cb != nil {
+				cb(pub, name)
+			}
+			return
+		}
 		h.admit(m)
+		h.mu.Unlock()
 		h.sendAssign(m)
 		return
 	}
@@ -791,6 +903,7 @@ func (h *Host) handshake(from *net.UDPAddr, pub []byte, name string) {
 // admit 通过入房证明:从地址池分配隧道地址,晋升为正式成员。
 func (h *Host) admit(m *member) {
 	m.pend = false
+	m.awaiting = false
 	if m.ip == nil {
 		ip := h.allocate()
 		if ip == nil {
@@ -801,6 +914,122 @@ func (h *Host) admit(m *member) {
 		h.byIP[ip.String()] = m
 	}
 	m.at = time.Now()
+}
+
+// PendingInfo 是一条待批准入房请求的对外快照。
+type PendingInfo struct {
+	Pub  string `json:"pub"`
+	Name string `json:"name"`
+}
+
+// SetPendingCallback 注册入房审批回调(新请求到达时调用)。
+func (h *Host) SetPendingCallback(fn func(pub, name string)) {
+	h.mu.Lock()
+	h.onPending = fn
+	h.mu.Unlock()
+}
+
+// SetMembersChangedCallback 注册成员名册变化回调(陈旧清理时调用)。
+func (h *Host) SetMembersChangedCallback(fn func()) {
+	h.mu.Lock()
+	h.onMembersChanged = fn
+	h.mu.Unlock()
+}
+
+// SetRequireApproval 开关入房审批;关闭时把当前等待中的请求全部放行。
+func (h *Host) SetRequireApproval(on bool) {
+	h.mu.Lock()
+	h.requireApproval = on
+	if on {
+		h.mu.Unlock()
+		return
+	}
+	var toAdmit []*member
+	for _, m := range h.byPub {
+		if m.pend && m.awaiting && !h.denied[m.pub] {
+			toAdmit = append(toAdmit, m)
+		}
+	}
+	for _, m := range toAdmit {
+		h.admit(m)
+	}
+	h.mu.Unlock()
+	for _, m := range toAdmit {
+		h.sendAssign(m)
+	}
+}
+
+// PendingApprovals 返回当前待批准的入房请求列表。
+func (h *Host) PendingApprovals() []PendingInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := []PendingInfo{}
+	for _, m := range h.byPub {
+		if m.pend && m.awaiting {
+			out = append(out, PendingInfo{Pub: m.pub, Name: m.name})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Pub < out[j].Pub })
+	return out
+}
+
+// Approve 对一条入房请求做批准/拒绝;拒绝后成员重试证明会被回绝帧顶回。
+func (h *Host) Approve(pub string, allow bool) {
+	h.mu.Lock()
+	m := h.byPub[pub]
+	if h.approvals == nil {
+		h.approvals = map[string]bool{}
+	}
+	if h.denied == nil {
+		h.denied = map[string]bool{}
+	}
+	var toAdmit *member
+	if allow {
+		h.approvals[pub] = true
+		delete(h.denied, pub)
+		if m != nil && m.pend {
+			h.admit(m)
+			toAdmit = m
+		}
+	} else {
+		h.denied[pub] = true
+		delete(h.approvals, pub)
+		if m != nil {
+			m.awaiting = false
+		}
+	}
+	h.mu.Unlock()
+	if toAdmit != nil {
+		h.sendAssign(toAdmit)
+	} else if !allow && m != nil {
+		h.rawSend(m, []byte(rejectMagic))
+	}
+}
+
+// SetVoiceChannelMember 把成员加入/移出群语音频道(主机 IP 亦可)。
+func (h *Host) SetVoiceChannelMember(ip string, in bool) {
+	h.voiceMu.Lock()
+	defer h.voiceMu.Unlock()
+	if h.voiceChannel == nil {
+		h.voiceChannel = map[string]bool{}
+	}
+	if in {
+		h.voiceChannel[ip] = true
+	} else {
+		delete(h.voiceChannel, ip)
+	}
+}
+
+// VoiceChannelMembers 返回当前频道成员 IP 列表(不含排序保证)。
+func (h *Host) VoiceChannelMembers() []string {
+	h.voiceMu.RLock()
+	defer h.voiceMu.RUnlock()
+	out := make([]string, 0, len(h.voiceChannel))
+	for ip := range h.voiceChannel {
+		out = append(out, ip)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // allocate 从地址段按序取空闲地址;全满返回 nil。
@@ -932,6 +1161,11 @@ func (h *Host) handlePingResult(nonce [8]byte, fromIP net.IP) {
 
 // ProbeMember 测量到某成员的往返时延。
 func (h *Host) ProbeMember(ipStr string) (time.Duration, error) {
+	return h.ProbeMemberTimeout(ipStr, pingTimeout)
+}
+
+// ProbeMemberTimeout 同上,但可指定超时(诊断批量探测用短超时)。
+func (h *Host) ProbeMemberTimeout(ipStr string, timeout time.Duration) (time.Duration, error) {
 	h.mu.RLock()
 	m := h.byIP[ipStr]
 	h.mu.RUnlock()
@@ -959,7 +1193,7 @@ func (h *Host) ProbeMember(ipStr string) (time.Duration, error) {
 	select {
 	case <-ch:
 		return time.Since(start), nil
-	case <-time.After(pingTimeout):
+	case <-time.After(timeout):
 		return 0, fmt.Errorf("mesh: 探测成员 %s 超时", ipStr)
 	}
 }
@@ -1002,8 +1236,42 @@ func (h *Host) handleVoice(from *member, seq uint16, audio []byte) {
 	partner, paired := h.voicePairs[senderIP]
 	sink := h.voiceSink
 	muted := h.mutedPeers[senderIP]
+	inChannel := h.voiceChannel[senderIP]
+	selfInChannel := h.voiceChannel[h.selfIP.String()]
+	var chanMembers []string
+	if inChannel {
+		for ip, in := range h.voiceChannel {
+			if in && ip != senderIP {
+				chanMembers = append(chanMembers, ip)
+			}
+		}
+	}
 	h.voiceMu.RUnlock()
-	if muted || !paired {
+	if muted {
+		return
+	}
+	// 群语音频道:发给频道内其余成员;主机在频道内时也喂给本机播放回调。
+	if inChannel {
+		if selfInChannel && sink != nil {
+			sink(senderIP, seq, append([]byte(nil), audio...))
+		}
+		h.mu.RLock()
+		var targets []*member
+		for _, ip := range chanMembers {
+			if ip == h.selfIP.String() {
+				continue
+			}
+			if t := h.byIP[ip]; t != nil {
+				targets = append(targets, t)
+			}
+		}
+		h.mu.RUnlock()
+		for _, t := range targets {
+			h.rawSend(t, packVoice(from.ip, seq, audio))
+		}
+		return
+	}
+	if !paired {
 		return
 	}
 	if partner == h.selfIP.String() {
@@ -1018,6 +1286,30 @@ func (h *Host) handleVoice(from *member, seq uint16, audio []byte) {
 	if target != nil {
 		h.rawSend(target, packVoice(from.ip, seq, audio))
 	}
+}
+
+// SendVoiceChannel 把主机的一帧语音发给频道内其余全部成员。
+func (h *Host) SendVoiceChannel(seq uint16, audio []byte) error {
+	h.voiceMu.RLock()
+	var targets []string
+	for ip, in := range h.voiceChannel {
+		if in && ip != h.selfIP.String() {
+			targets = append(targets, ip)
+		}
+	}
+	h.voiceMu.RUnlock()
+	h.mu.RLock()
+	var ms []*member
+	for _, ip := range targets {
+		if m := h.byIP[ip]; m != nil {
+			ms = append(ms, m)
+		}
+	}
+	h.mu.RUnlock()
+	for _, m := range ms {
+		h.rawSend(m, packVoice(h.selfIP, seq, audio))
+	}
+	return nil
 }
 
 // SendVoiceTo 把主机的一帧语音发给指定成员。
@@ -1166,6 +1458,9 @@ func (h *Host) removeMember(m *member) {
 	if m.ip != nil {
 		delete(h.byIP, m.ip.String())
 		h.ClearVoicePair(m.ip.String()) // 成员离房,其通话配对一并解除
+		h.voiceMu.Lock()
+		delete(h.voiceChannel, m.ip.String())
+		h.voiceMu.Unlock()
 	}
 }
 

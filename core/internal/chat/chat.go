@@ -59,12 +59,15 @@ type RosterMember struct {
 	Muted bool
 }
 
-// Event 是聊天管理器的输出事件,Kind 为 msg / call / roster。
+// Event 是聊天管理器的输出事件,Kind 为 msg / call / roster / recall。
 type Event struct {
-	Kind   string
-	Msg    Message
-	Call   CallSignal
-	Roster []RosterMember
+	Kind         string
+	Msg          Message
+	Call         CallSignal
+	Roster       []RosterMember
+	RecallID     string
+	RecallFromIP string
+	RecallToIP   string
 }
 
 // Manager 管理本端与各成员的聊天流;一个房间一个。
@@ -343,6 +346,12 @@ func (m *Manager) SendCall(toIP, action string) error {
 	return m.route(toIP, env, m.self.String())
 }
 
+// SendRecall 请求撤回一条自己发送的消息(按原消息的投递范围转发)。
+func (m *Manager) SendRecall(toIP, id string) error {
+	env := wireRecall{T: "recall", ID: id, From: m.self.String(), To: toIP}
+	return m.route(toIP, env, m.self.String())
+}
+
 // Close 关闭全部聊天流;幂等。
 func (m *Manager) Close() {
 	m.closeOnce.Do(func() {
@@ -420,11 +429,32 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 		if m.isHost {
 			w.From = peerIP
 			sig.FromIP = peerIP
-			if w.To != "" && w.To != m.self.String() {
+			switch {
+			case w.To == "":
+				_ = m.route("", w, peerIP) // 频道进出等广播信令发给其余全部
+			case w.To != m.self.String():
 				_ = m.route(w.To, w, peerIP)
 			}
 		}
 		m.emit(Event{Kind: "call", Call: sig})
+	case "recall":
+		if m.isHost && m.filtered(peerIP) {
+			return
+		}
+		var w wireRecall
+		if err := json.Unmarshal(line, &w); err != nil {
+			return
+		}
+		if m.isHost {
+			w.From = peerIP // 转发副本以流对端为准
+			switch {
+			case w.To == "":
+				_ = m.route("", w, peerIP)
+			case w.To != m.self.String():
+				_ = m.route(w.To, w, peerIP)
+			}
+		}
+		m.emit(Event{Kind: "recall", RecallID: w.ID, RecallFromIP: w.From, RecallToIP: w.To})
 	case "roster":
 		var w wireRoster
 		if err := json.Unmarshal(line, &w); err != nil {
@@ -472,6 +502,13 @@ type wireCall struct {
 	From   string `json:"from"`
 	Name   string `json:"name"`
 	To     string `json:"to"`
+}
+
+type wireRecall struct {
+	T    string `json:"t"`
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
 }
 
 func newID() string {

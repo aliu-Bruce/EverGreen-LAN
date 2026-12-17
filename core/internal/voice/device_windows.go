@@ -14,21 +14,25 @@ import (
 )
 
 var (
-	winmm             = syscall.NewLazyDLL("winmm.dll")
-	pWaveInOpen       = winmm.NewProc("waveInOpen")
-	pWaveInPrepare    = winmm.NewProc("waveInPrepareHeader")
-	pWaveInUnprepare  = winmm.NewProc("waveInUnprepareHeader")
-	pWaveInAddBuffer  = winmm.NewProc("waveInAddBuffer")
-	pWaveInStart      = winmm.NewProc("waveInStart")
-	pWaveInStop       = winmm.NewProc("waveInStop")
-	pWaveInReset      = winmm.NewProc("waveInReset")
-	pWaveInClose      = winmm.NewProc("waveInClose")
-	pWaveOutOpen      = winmm.NewProc("waveOutOpen")
-	pWaveOutPrepare   = winmm.NewProc("waveOutPrepareHeader")
-	pWaveOutUnprepare = winmm.NewProc("waveOutUnprepareHeader")
-	pWaveOutWrite     = winmm.NewProc("waveOutWrite")
-	pWaveOutReset     = winmm.NewProc("waveOutReset")
-	pWaveOutClose     = winmm.NewProc("waveOutClose")
+	winmm              = syscall.NewLazyDLL("winmm.dll")
+	pWaveInOpen        = winmm.NewProc("waveInOpen")
+	pWaveInPrepare     = winmm.NewProc("waveInPrepareHeader")
+	pWaveInUnprepare   = winmm.NewProc("waveInUnprepareHeader")
+	pWaveInAddBuffer   = winmm.NewProc("waveInAddBuffer")
+	pWaveInStart       = winmm.NewProc("waveInStart")
+	pWaveInStop        = winmm.NewProc("waveInStop")
+	pWaveInReset       = winmm.NewProc("waveInReset")
+	pWaveInClose       = winmm.NewProc("waveInClose")
+	pWaveOutOpen       = winmm.NewProc("waveOutOpen")
+	pWaveOutPrepare    = winmm.NewProc("waveOutPrepareHeader")
+	pWaveOutUnprepare  = winmm.NewProc("waveOutUnprepareHeader")
+	pWaveOutWrite      = winmm.NewProc("waveOutWrite")
+	pWaveOutReset      = winmm.NewProc("waveOutReset")
+	pWaveOutClose      = winmm.NewProc("waveOutClose")
+	pWaveInGetNumDevs  = winmm.NewProc("waveInGetNumDevs")
+	pWaveOutGetNumDevs = winmm.NewProc("waveOutGetNumDevs")
+	pWaveInGetDevCaps  = winmm.NewProc("waveInGetDevCapsW")
+	pWaveOutGetDevCaps = winmm.NewProc("waveOutGetDevCapsW")
 )
 
 const (
@@ -77,10 +81,10 @@ type pcmDevice struct {
 	once    sync.Once
 }
 
-func newPcmDevice() (*pcmDevice, error) {
+func newPcmDeviceAt(inID, outID int) (*pcmDevice, error) {
 	var lastErr error
 	for _, rate := range []int{8000, 16000} {
-		d, err := tryOpenDevice(rate)
+		d, err := tryOpenDevice(rate, inID, outID)
 		if err == nil {
 			d.wg.Add(1)
 			go d.playLoop()
@@ -91,7 +95,14 @@ func newPcmDevice() (*pcmDevice, error) {
 	return nil, fmt.Errorf("voice: 打开录音/放音设备失败: %w", lastErr)
 }
 
-func tryOpenDevice(rate int) (*pcmDevice, error) {
+func deviceIDArg(id int) uintptr {
+	if id < 0 {
+		return waveMapper
+	}
+	return uintptr(id)
+}
+
+func tryOpenDevice(rate int, inID, outID int) (*pcmDevice, error) {
 	wfx := waveFormatEx{
 		Tag: formatPCM, Channels: 1,
 		SamplesPerSec: uint32(rate), AvgBytesPerSec: uint32(rate * 2),
@@ -99,14 +110,14 @@ func tryOpenDevice(rate int) (*pcmDevice, error) {
 	}
 	var inDev uintptr
 	r, _, _ := pWaveInOpen.Call(
-		uintptr(unsafe.Pointer(&inDev)), waveMapper,
+		uintptr(unsafe.Pointer(&inDev)), deviceIDArg(inID),
 		uintptr(unsafe.Pointer(&wfx)), 0, 0, callbackNull)
 	if r != 0 {
 		return nil, fmt.Errorf("waveInOpen(0x%x)", r)
 	}
 	var outDev uintptr
 	r, _, _ = pWaveOutOpen.Call(
-		uintptr(unsafe.Pointer(&outDev)), waveMapper,
+		uintptr(unsafe.Pointer(&outDev)), deviceIDArg(outID),
 		uintptr(unsafe.Pointer(&wfx)), 0, 0, callbackNull)
 	if r != 0 {
 		pWaveInClose.Call(inDev)
@@ -280,4 +291,47 @@ func (d *pcmDevice) close() {
 		d.wg.Wait()
 		d.closeHandles()
 	})
+}
+
+type waveInCapsW struct {
+	MID           uint16
+	PID           uint16
+	DriverVersion uint32
+	Name          [32]uint16
+	Formats       uint32
+	Channels      uint16
+	Reserved      uint16
+}
+
+type waveOutCapsW struct {
+	MID           uint16
+	PID           uint16
+	DriverVersion uint32
+	Name          [32]uint16
+	Formats       uint32
+	Channels      uint16
+	Reserved      uint16
+}
+
+// ListDevices 枚举系统的录音与放音设备(Windows 实现)。
+func ListDevices() (ins, outs []DeviceInfo) {
+	ins = []DeviceInfo{}
+	outs = []DeviceInfo{}
+	if r, _, _ := pWaveInGetNumDevs.Call(); r != 0 {
+		for i := 0; i < int(r); i++ {
+			var caps waveInCapsW
+			if rr, _, _ := pWaveInGetDevCaps.Call(uintptr(i), uintptr(unsafe.Pointer(&caps)), uintptr(unsafe.Sizeof(caps))); rr == 0 {
+				ins = append(ins, DeviceInfo{ID: i, Name: syscall.UTF16ToString(caps.Name[:])})
+			}
+		}
+	}
+	if r, _, _ := pWaveOutGetNumDevs.Call(); r != 0 {
+		for i := 0; i < int(r); i++ {
+			var caps waveOutCapsW
+			if rr, _, _ := pWaveOutGetDevCaps.Call(uintptr(i), uintptr(unsafe.Pointer(&caps)), uintptr(unsafe.Sizeof(caps))); rr == 0 {
+				outs = append(outs, DeviceInfo{ID: i, Name: syscall.UTF16ToString(caps.Name[:])})
+			}
+		}
+	}
+	return ins, outs
 }
