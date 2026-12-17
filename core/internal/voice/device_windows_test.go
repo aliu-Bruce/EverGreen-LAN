@@ -30,3 +30,21 @@ func TestPcmDeviceCapture(t *testing.T) {
 		t.Skipf("captured only %d frames (silent/absent mic?)", got)
 	}
 }
+
+// 设备枚举:有设备时录音/放音列表都应非空且名字非空(回归防 waveOutCaps 结构体尺寸写错)。
+func TestListDevices(t *testing.T) {
+	ins, outs := ListDevices()
+	if len(ins) == 0 && len(outs) == 0 {
+		t.Skip("no audio devices on this machine")
+	}
+	for _, d := range ins {
+		if d.Name == "" {
+			t.Errorf("input device %d has empty name", d.ID)
+		}
+	}
+	for _, d := range outs {
+		if d.Name == "" {
+			t.Errorf("output device %d has empty name", d.ID)
+		}
+	}
+}

@@ -311,6 +311,7 @@ type waveOutCapsW struct {
 	Formats       uint32
 	Channels      uint16
 	Reserved      uint16
+	Support       uint32
 }
 
 // ListDevices 枚举系统的录音与放音设备(Windows 实现)。
