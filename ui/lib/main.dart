@@ -87,6 +87,8 @@ class _ShellState extends State<Shell> {
   String? _shownPermissionError;
   bool _callDialogOpen = false;
   String? _callDialogKey;
+  bool _screenDialogOpen = false;
+  String? _screenDialogKey;
   AppState? _listeningApp;
 
   // 状态变化时才自动跳转:刚入房→房间页,刚离房→回主页。
@@ -139,6 +141,7 @@ class _ShellState extends State<Shell> {
       _showCoreError(context, message, onRetry: retry);
     }
     _followIncomingCall(app);
+    _followIncomingScreen(app);
   }
 
   // 来电响铃时弹接听框(一次只弹一个,接听/拒绝由通话条状态收尾)。
@@ -192,6 +195,67 @@ class _ShellState extends State<Shell> {
         ],
       ),
     ).whenComplete(() => _callDialogOpen = false);
+  }
+
+  // 屏幕查看邀请:弹一次同意框(只读查看,拒绝即不共享)。
+  void _followIncomingScreen(AppState app) {
+    if (app.screenState != 'incoming' || app.screenPeerIP == null) {
+      _screenDialogKey = null;
+      return;
+    }
+    final key = '${app.screenPeerIP}@${app.screenPeerName ?? ''}';
+    if (_screenDialogOpen || _screenDialogKey == key) return;
+    _screenDialogKey = key;
+    _screenDialogOpen = true;
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    final name = (app.screenPeerName != null && app.screenPeerName!.isNotEmpty)
+        ? app.screenPeerName!
+        : app.screenPeerIP!;
+    unawaited(EgWindow.notify(t('screen.incoming', {'name': name}), app.screenPeerIP ?? ''));
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => EgSkinDialog(
+        title: t('screen.incoming', {'name': name}),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                EgSeat(icon: Symbols.screen_share_rounded, size: 48, iconSize: 24, fill: 1),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(app.screenPeerIP ?? '', style: egMono(Eg.of(dialogContext).c, size: 13, color: Eg.of(dialogContext).c.muted)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(t('screen.incomingBody'), style: egText(Eg.of(dialogContext).c, size: 12.5, color: Eg.of(dialogContext).c.muted, height: 1.6)),
+          ],
+        ),
+        actions: [
+          EgButton(
+            label: t('call.reject'),
+            kind: EgBtnKind.danger,
+            small: true,
+            onPressed: () {
+              app.respondScreen(false);
+              Navigator.of(dialogContext).pop();
+            },
+          ),
+          EgButton(
+            label: t('call.accept'),
+            kind: EgBtnKind.primary,
+            small: true,
+            onPressed: () {
+              app.respondScreen(true);
+              Navigator.of(dialogContext).pop();
+            },
+          ),
+        ],
+      ),
+    ).whenComplete(() => _screenDialogOpen = false);
   }
 
   void _goCreate() async {
@@ -291,6 +355,13 @@ class _ShellState extends State<Shell> {
               ),
             ),
           ),
+          // 屏幕查看悬浮面板:观看画面 / 共享中提示 / 结束原因,常驻可停。
+          if (app.screenBusy || app.screenState == 'ended')
+            Positioned(
+              top: (framed ? EgWindow.titleBarHeight : 0) + 56,
+              right: 24,
+              child: _ScreenPanel(app: app),
+            ),
           if (!app.prefs.onboarded) Onboarding(),
           // 核心缺失或退出:底部横幅提示
           if (app.bridgeProblem != null)
@@ -308,6 +379,76 @@ class _ShellState extends State<Shell> {
             const Positioned(left: 0, top: 0, right: 0, child: EgTitleBar()),
             if (EgWindow.needsResizeHandles) const Positioned.fill(child: EgResizeHandles()),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+// 屏幕查看悬浮面板:观看端显示最新帧,分享端常驻提醒可停,结束显示原因。
+class _ScreenPanel extends StatelessWidget {
+  final AppState app;
+  const _ScreenPanel({required this.app});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Eg.of(context).c;
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    final st = app.screenState;
+    final name = (app.screenPeerName != null && app.screenPeerName!.isNotEmpty) ? app.screenPeerName! : (app.screenPeerIP ?? '');
+    final ended = st == 'ended';
+    final String title;
+    if (ended) {
+      title = (app.screenError != null && app.screenError!.isNotEmpty) ? app.screenError! : t('screen.ended');
+    } else if (st == 'sharing') {
+      title = t('screen.sharingYou', {'name': name});
+    } else if (st == 'viewing') {
+      title = t('screen.viewing', {'name': name});
+    } else {
+      title = t('screen.waiting');
+    }
+    return Container(
+      width: 480,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.panel,
+        borderRadius: BorderRadius.circular(c.r(24)),
+        boxShadow: c.bigShadow,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              EgSeat(icon: Symbols.screen_share_rounded, size: 38, iconSize: 20, fill: 1),
+              const SizedBox(width: 10),
+              Expanded(child: Text(title, style: egText(c, size: 13, weight: FontWeight.w600, height: 1.4))),
+            ],
+          ),
+          if (!ended && st == 'viewing' && app.screenFrame != null) ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(c.r(16)),
+              child: Image.memory(app.screenFrame!, gaplessPlayback: true, fit: BoxFit.contain),
+            ),
+          ] else if (!ended && st == 'sharing') ...[
+            const SizedBox(height: 8),
+            Text(t('screen.sharingHint'), style: egText(c, size: 12, color: c.muted, height: 1.5)),
+          ] else if (!ended) ...[
+            const SizedBox(height: 8),
+            Text(t('screen.waiting'), style: egText(c, size: 12, color: c.muted, height: 1.5)),
+          ],
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerRight,
+            child: EgButton(
+              label: ended ? t('btn.close') : t('screen.stop'),
+              kind: ended ? EgBtnKind.ghost : EgBtnKind.danger,
+              small: true,
+              onPressed: ended ? app.clearScreenEnded : app.stopScreen,
+            ),
+          ),
         ],
       ),
     );

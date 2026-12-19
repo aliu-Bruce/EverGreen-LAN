@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
@@ -136,6 +137,14 @@ class AppState extends ChangeNotifier {
   String? callError;
   bool callMuted = false;
   DateTime? callStartedAt;
+
+  // 屏幕查看(只读):与通话同构的邀请状态机;帧为观看端收到的最新 JPEG。
+  String screenState = 'idle'; // idle/outgoing/incoming/connecting/sharing/viewing/ended
+  String? screenPeerIP;
+  String? screenPeerName;
+  String? screenEndReason; // local / remote / rejected / failed
+  String? screenError;
+  Uint8List? screenFrame;
   bool _latencyRunning = false;
 
   // 入房审批(房主侧):待批准请求与开关。
@@ -1046,6 +1055,74 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // ---- 屏幕查看(只读) ----
+  bool get screenBusy =>
+      screenState == 'outgoing' ||
+      screenState == 'incoming' ||
+      screenState == 'connecting' ||
+      screenState == 'sharing' ||
+      screenState == 'viewing';
+
+  Future<void> inviteScreen(String peerIP) async {
+    if (!inRoom || peerIP.isEmpty || screenBusy) return;
+    try {
+      await bridge.request({'op': 'screen-invite', 'peer': peerIP});
+    } catch (_) {}
+  }
+
+  Future<void> respondScreen(bool accept) async {
+    try {
+      await bridge.request({'op': 'screen-respond', 'accept': accept});
+    } catch (_) {}
+  }
+
+  Future<void> stopScreen() async {
+    try {
+      await bridge.request({'op': 'screen-stop'});
+    } catch (_) {}
+  }
+
+  void clearScreenEnded() {
+    if (screenState != 'ended') return;
+    screenState = 'idle';
+    screenPeerIP = null;
+    screenPeerName = null;
+    screenEndReason = null;
+    screenError = null;
+    screenFrame = null;
+    notifyListeners();
+  }
+
+  void applyScreenState(Map<String, dynamic> msg) {
+    final state = (msg['state'] as String?) ?? '';
+    if (state.isEmpty) return;
+    screenState = state;
+    final peer = (msg['peer'] as String?) ?? '';
+    if (peer.isNotEmpty) screenPeerIP = peer;
+    final pname = (msg['peerName'] as String?) ?? '';
+    if (pname.isNotEmpty) screenPeerName = pname;
+    if (state == 'ended') {
+      screenEndReason = (msg['reason'] as String?) ?? '';
+      screenError = (msg['error'] as String?) ?? '';
+      screenFrame = null;
+    }
+    if (state == 'idle') {
+      screenPeerIP = null;
+      screenPeerName = null;
+      screenEndReason = null;
+      screenError = null;
+      screenFrame = null;
+    }
+  }
+
+  void applyScreenFrame(Map<String, dynamic> msg) {
+    final data = (msg['data'] as String?) ?? '';
+    if (data.isEmpty) return;
+    try {
+      screenFrame = base64Decode(data);
+    } catch (_) {}
+  }
+
   // ---- 入房审批(房主侧) ----
   Future<void> refreshApprovals() async {
     if (room != RoomState.hosting) return;
@@ -1489,6 +1566,10 @@ class AppState extends ChangeNotifier {
           applyChatMessage(msg);
         } else if (name == 'call-state') {
           applyCallState(msg);
+        } else if (name == 'screen-state') {
+          applyScreenState(msg);
+        } else if (name == 'screen-frame') {
+          applyScreenFrame(msg);
         } else if (name == 'roster') {
           roster = ((msg['list'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
         } else if (name == 'join-request') {
@@ -1589,6 +1670,12 @@ class AppState extends ChangeNotifier {
       callError = null;
       callMuted = false;
       callStartedAt = null;
+      screenState = 'idle';
+      screenPeerIP = null;
+      screenPeerName = null;
+      screenEndReason = null;
+      screenError = null;
+      screenFrame = null;
       joinLog = [];
       joinError = null;
       discovered = [];

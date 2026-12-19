@@ -45,11 +45,13 @@ func useFakeCapabilities(t *testing.T) {
 }
 
 // 行协议测试台:一侧写请求,另一侧读应答;异步事件按谓词过滤。
+// 单个持续读取协程把行喂进缓冲通道,wait 只从通道取——避免旧实现每次
+// wait 新起协程抢同一 Scanner 导致消息被残留协程吞掉。
 type harness struct {
 	in     *io.PipeWriter
 	out    *io.PipeReader
-	scan   *bufio.Scanner
 	done   chan error
+	lines  chan string
 	nextID int
 }
 
@@ -57,7 +59,14 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	h := &harness{in: inW, out: outR, scan: bufio.NewScanner(outR), done: make(chan error, 1)}
+	h := &harness{in: inW, out: outR, done: make(chan error, 1), lines: make(chan string, 1024)}
+	scan := bufio.NewScanner(outR)
+	go func() {
+		for scan.Scan() {
+			h.lines <- scan.Text()
+		}
+		close(h.lines)
+	}()
 	go func() { h.done <- Run(inR, outW) }()
 	t.Cleanup(func() {
 		h.out.Close() // 先放开可能阻塞的写,再让 Run 看到输入结束
@@ -75,17 +84,11 @@ func (h *harness) wait(t *testing.T, match func(map[string]any) bool) map[string
 	t.Helper()
 	deadline := time.After(20 * time.Second)
 	for {
-		line := make(chan string, 1)
-		closed := make(chan struct{})
-		go func() {
-			if h.scan.Scan() {
-				line <- h.scan.Text()
-			} else {
-				close(closed)
-			}
-		}()
 		select {
-		case text := <-line:
+		case text, open := <-h.lines:
+			if !open {
+				t.Fatal("输出流提前结束")
+			}
 			var msg map[string]any
 			if err := json.Unmarshal([]byte(text), &msg); err != nil {
 				t.Fatalf("应答不是 JSON: %s", text)
@@ -93,8 +96,6 @@ func (h *harness) wait(t *testing.T, match func(map[string]any) bool) map[string
 			if match(msg) {
 				return msg
 			}
-		case <-closed:
-			t.Fatal("输出流提前结束")
 		case <-deadline:
 			t.Fatal("等待应答超时")
 		}

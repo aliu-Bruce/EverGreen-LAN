@@ -701,6 +701,18 @@ class _MembersTable extends StatelessWidget {
             active: inThisCall,
             onTap: () => inThisCall ? app.hangupCall() : app.inviteCall(ip),
           ),
+          if (canAct) ...[
+            const SizedBox(width: 6),
+            // 屏幕查看(只读):目前仅 Windows 有采集实现;会话中再点一次即停止。
+            _seatButton(
+              c,
+              Platform.isWindows ? t('room.shareScreen') : t('screen.unsupported'),
+              Symbols.screen_share_rounded,
+              enabled: canAct && Platform.isWindows && (!app.screenBusy || app.screenPeerIP == ip),
+              active: app.screenBusy && app.screenPeerIP == ip,
+              onTap: () => (app.screenBusy && app.screenPeerIP == ip) ? app.stopScreen() : app.inviteScreen(ip),
+            ),
+          ],
           if (canAct && hosting) ...[
             const SizedBox(width: 6),
             _seatButton(

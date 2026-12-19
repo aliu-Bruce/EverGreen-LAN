@@ -44,6 +44,8 @@ package ipc
 
 import (
 	"bufio"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -66,6 +68,7 @@ import (
 	"eglan/internal/firewall"
 	"eglan/internal/mesh"
 	"eglan/internal/room"
+	"eglan/internal/screencap"
 	"eglan/internal/stream"
 	"eglan/internal/stun"
 	"eglan/internal/transfer"
@@ -164,6 +167,14 @@ type Bridge struct {
 	tmpFiles map[string]string // 文件夹打包的临时 zip:传输 ID → 路径,完成后回收
 
 	voice *voice.Manager // 通话音频面(随房间启停由呼叫状态机驱动)
+
+	// 屏幕查看(只读)会话状态,由 scrMu 守护。
+	scrMu       sync.Mutex
+	scrPhase    string // idle / outgoing / incoming / connecting / sharing / viewing
+	scrPeerIP   string
+	scrPeerName string
+	scrStop     chan struct{} // 分享端采集循环停止信号
+	scrStream   stream.Stream // 当前屏幕流(两端共用字段,同一时刻只一侧持有)
 
 	// 语音发送路由快照:采集协程只读这里,避免与持 b.mu 的拆房路径互等。
 	routeMu    sync.Mutex
@@ -346,6 +357,12 @@ func (b *Bridge) dispatch(line string) {
 		b.opVoiceChannel(req)
 	case "voice-speaking":
 		b.opVoiceSpeaking(req)
+	case "screen-invite":
+		b.opScreenInvite(req)
+	case "screen-respond":
+		b.opScreenRespond(req)
+	case "screen-stop":
+		b.opScreenStop(req)
 	case "audio-devices":
 		b.opAudioDevices(req)
 	case "diagnostics":
@@ -1012,6 +1029,8 @@ func (b *Bridge) dispatchStream(st stream.Stream, xfer *transfer.Manager, chatMg
 			go xfer.HandleAccepted(st, br, r.line)
 		case "chat":
 			chatMgr.HandleAccepted(st, br, r.line)
+		case "screen":
+			b.handleScreenStream(st, br)
 		default:
 			_ = st.Close()
 		}
@@ -1275,6 +1294,40 @@ func (b *Bridge) handleCallSignal(sig chat.CallSignal) {
 		}
 		b.callPhase = "active"
 		b.emitCallStateLocked("active", "", "")
+	case "screen-invite":
+		b.scrMu.Lock()
+		if b.scrPhase != "" && b.scrPhase != "idle" {
+			b.scrMu.Unlock()
+			b.sendCallSignal(sig.FromIP, "screen-reject")
+			return
+		}
+		b.scrPhase = "incoming"
+		b.scrPeerIP = sig.FromIP
+		b.scrPeerName = sig.FromName
+		b.scrMu.Unlock()
+		b.emitScreenState("incoming", "", sig.FromIP, sig.FromName)
+	case "screen-accept":
+		b.scrMu.Lock()
+		ok := b.scrPhase == "outgoing" && b.scrPeerIP == sig.FromIP
+		b.scrMu.Unlock()
+		if ok {
+			go b.startSharing(sig.FromIP)
+		}
+	case "screen-reject":
+		b.scrMu.Lock()
+		ok := b.scrPhase == "outgoing" && b.scrPeerIP == sig.FromIP
+		b.scrMu.Unlock()
+		if ok {
+			b.resetScreen("rejected", false, "")
+		}
+	case "screen-stop":
+		b.scrMu.Lock()
+		active := b.scrPhase == "sharing" || b.scrPhase == "viewing" || b.scrPhase == "connecting"
+		match := active && b.scrPeerIP == sig.FromIP
+		b.scrMu.Unlock()
+		if match {
+			b.resetScreen("remote", false, "")
+		}
 	case "reject", "busy":
 		b.callMu.Lock()
 		defer b.callMu.Unlock()
@@ -1470,6 +1523,257 @@ func (b *Bridge) opCallRespond(req request) {
 	b.callPhase = "active"
 	b.emitCallStateLocked("active", "", "")
 	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "active"})
+}
+
+// ---- 屏幕查看(只读) ----
+// 信令走 chat 的 call 通道(screen-* 动作,复用禁言过滤);图像帧后走
+// 一条专用可靠流:握手行之后是「4 字节大端长度 + JPEG」重复帧。
+// 只有 Windows 有采集实现,其余平台 startSharing 会明确失败收尾。
+
+func (b *Bridge) emitScreenState(phase, reason, peer, name string) {
+	fields := map[string]any{
+		"type": "event", "name": "screen-state",
+		"state": phase, "peer": peer, "peerName": name, "reason": reason,
+	}
+	b.send(fields)
+}
+
+// resetScreen 收尾屏幕会话(关停采集循环与流);notify 为真时通知对端。
+func (b *Bridge) resetScreen(reason string, notify bool, errText string) {
+	b.scrMu.Lock()
+	if b.scrPhase == "" || b.scrPhase == "idle" {
+		b.scrMu.Unlock()
+		return
+	}
+	peer, name := b.scrPeerIP, b.scrPeerName
+	if b.scrStop != nil {
+		close(b.scrStop)
+		b.scrStop = nil
+	}
+	st := b.scrStream
+	b.scrStream = nil
+	b.scrPhase = "idle"
+	b.scrPeerIP = ""
+	b.scrPeerName = ""
+	b.scrMu.Unlock()
+	if st != nil {
+		_ = st.Close()
+	}
+	if notify && peer != "" {
+		b.sendCallSignal(peer, "screen-stop")
+	}
+	fields := map[string]any{
+		"type": "event", "name": "screen-state",
+		"state": "ended", "peer": peer, "peerName": name, "reason": reason,
+	}
+	if errText != "" {
+		fields["error"] = errText
+	}
+	b.send(fields)
+}
+
+func (b *Bridge) opScreenInvite(req request) {
+	b.mu.Lock()
+	mgr, self := b.chat, b.self
+	b.mu.Unlock()
+	if mgr == nil {
+		b.errID(req.ID, "未在房间中,无法发起屏幕共享")
+		return
+	}
+	if req.Peer == "" || req.Peer == self {
+		b.errID(req.ID, "缺少共享目标")
+		return
+	}
+	name := b.lookupPeerName(req.Peer)
+	b.scrMu.Lock()
+	if b.scrPhase != "" && b.scrPhase != "idle" {
+		b.scrMu.Unlock()
+		b.errID(req.ID, "已有屏幕会话进行中")
+		return
+	}
+	b.scrPhase = "outgoing"
+	b.scrPeerIP = req.Peer
+	b.scrPeerName = name
+	b.scrMu.Unlock()
+	if err := mgr.SendCall(req.Peer, "screen-invite"); err != nil {
+		b.resetScreen("failed", false, err.Error())
+		b.errID(req.ID, "屏幕邀请失败: %v", err)
+		return
+	}
+	b.emitScreenState("outgoing", "", req.Peer, name)
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "outgoing", "peer": req.Peer})
+}
+
+func (b *Bridge) opScreenRespond(req request) {
+	b.mu.Lock()
+	mgr := b.chat
+	b.mu.Unlock()
+	if mgr == nil {
+		b.errID(req.ID, "未在房间中")
+		return
+	}
+	b.scrMu.Lock()
+	if b.scrPhase != "incoming" {
+		b.scrMu.Unlock()
+		b.errID(req.ID, "当前没有屏幕共享邀请")
+		return
+	}
+	peer, name := b.scrPeerIP, b.scrPeerName
+	if req.Accept {
+		b.scrPhase = "connecting"
+	}
+	b.scrMu.Unlock()
+	if !req.Accept {
+		_ = mgr.SendCall(peer, "screen-reject")
+		b.resetScreen("local", false, "")
+		b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended"})
+		return
+	}
+	if err := mgr.SendCall(peer, "screen-accept"); err != nil {
+		b.resetScreen("failed", false, err.Error())
+		b.errID(req.ID, "接受屏幕共享失败: %v", err)
+		return
+	}
+	b.emitScreenState("connecting", "", peer, name)
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "connecting", "peer": peer})
+}
+
+func (b *Bridge) opScreenStop(req request) {
+	b.scrMu.Lock()
+	active := b.scrPhase != "" && b.scrPhase != "idle"
+	peer := b.scrPeerIP
+	b.scrMu.Unlock()
+	if !active {
+		b.errID(req.ID, "没有进行中的屏幕会话")
+		return
+	}
+	b.resetScreen("local", true, "")
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended", "peer": peer})
+}
+
+func (b *Bridge) currentFlow() *stream.Session {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.host != nil {
+		return b.host.Flow()
+	}
+	if b.guest != nil {
+		return b.guest.Flow()
+	}
+	return nil
+}
+
+// startSharing 在收到对方同意后拨流并启动采集发送循环。
+func (b *Bridge) startSharing(peerIP string) {
+	defer func() {
+		if recover() != nil {
+			b.resetScreen("failed", true, "内部错误")
+		}
+	}()
+	flow := b.currentFlow()
+	if flow == nil {
+		b.resetScreen("failed", true, "不在房间中")
+		return
+	}
+	st, err := flow.Dial(net.ParseIP(peerIP).To4())
+	if err != nil {
+		b.resetScreen("failed", true, err.Error())
+		return
+	}
+	b.mu.Lock()
+	self := b.self
+	b.mu.Unlock()
+	b.scrMu.Lock()
+	if b.scrPhase != "outgoing" {
+		b.scrMu.Unlock()
+		_ = st.Close()
+		return
+	}
+	stop := make(chan struct{})
+	b.scrStop = stop
+	b.scrStream = st
+	b.scrPhase = "sharing"
+	name := b.scrPeerName
+	b.scrMu.Unlock()
+
+	hello, _ := json.Marshal(map[string]string{"t": "screen", "from": self})
+	if _, err := st.Write(append(hello, '\n')); err != nil {
+		b.resetScreen("failed", true, err.Error())
+		return
+	}
+	b.emitScreenState("sharing", "", peerIP, name)
+	go b.shareLoop(st, stop)
+}
+
+// shareLoop 以约 2fps 采集并发送 JPEG 帧;任一失败收尾整个会话。
+func (b *Bridge) shareLoop(st stream.Stream, stop <-chan struct{}) {
+	defer func() { _ = recover() }()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		jpg, err := screencap.CaptureJPEG(1280, 55)
+		if err != nil {
+			b.resetScreen("failed", true, err.Error())
+			return
+		}
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(jpg)))
+		if _, err := st.Write(hdr[:]); err != nil {
+			b.resetScreen("failed", false, "")
+			return
+		}
+		if _, err := st.Write(jpg); err != nil {
+			b.resetScreen("failed", false, "")
+			return
+		}
+	}
+}
+
+// handleScreenStream 是观看端读帧循环:状态不对或对端不对直接关流。
+func (b *Bridge) handleScreenStream(st stream.Stream, br *bufio.Reader) {
+	defer func() { _ = recover() }()
+	b.scrMu.Lock()
+	if b.scrPhase != "incoming" && b.scrPhase != "connecting" {
+		b.scrMu.Unlock()
+		_ = st.Close()
+		return
+	}
+	peer := st.Peer()
+	if peer != b.scrPeerIP {
+		b.scrMu.Unlock()
+		_ = st.Close()
+		return
+	}
+	name := b.scrPeerName
+	b.scrPhase = "viewing"
+	b.scrStream = st
+	b.scrMu.Unlock()
+	b.emitScreenState("viewing", "", peer, name)
+	defer func() { b.resetScreen("remote", false, "") }()
+
+	var hdr [4]byte
+	for {
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			return
+		}
+		n := binary.BigEndian.Uint32(hdr[:])
+		if n == 0 || n > 2*1024*1024 {
+			return
+		}
+		data := make([]byte, n)
+		if _, err := io.ReadFull(br, data); err != nil {
+			return
+		}
+		b.send(map[string]any{
+			"type": "event", "name": "screen-frame", "from": peer,
+			"data": base64.StdEncoding.EncodeToString(data),
+		})
+	}
 }
 
 func (b *Bridge) opCallHangup(req request) {
@@ -1931,6 +2235,7 @@ func (b *Bridge) teardownLocked() {
 	b.vcMembers = map[string]bool{}
 	b.vcMu.Unlock()
 	b.requireApproval = false // teardownLocked 调用方已持有 b.mu
+	b.resetScreen("local", false, "")
 	if b.voice != nil {
 		b.voice.Stop()
 	}
