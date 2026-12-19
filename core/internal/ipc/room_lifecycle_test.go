@@ -61,6 +61,8 @@ func newHarness(t *testing.T) *harness {
 	outR, outW := io.Pipe()
 	h := &harness{in: inW, out: outR, done: make(chan error, 1), lines: make(chan string, 1024)}
 	scan := bufio.NewScanner(outR)
+	// 屏幕帧的 base64 行可达数百 KB,超过默认 64K 上限 Scanner 会直接罢工。
+	scan.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	go func() {
 		for scan.Scan() {
 			h.lines <- scan.Text()

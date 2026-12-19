@@ -37,6 +37,7 @@ const (
 	pongMagic   = "EGLANP2" // 探测回音:nonce(8) + 回音方隧道地址(4)
 	rejectMagic = "EGLANJ2" // 主机 → 成员(加密):入房审批被拒绝
 	voiceMagic  = "EGV1"    // 语音帧:发送方地址(4) + 序号(2) + μ-law 音频
+	screenMagic = "EGS1"    // 屏幕分片帧:发送方(4) + 接收方(4) + 帧号(4) + 分片序(2) + 分片数(2) + JPEG 分片
 
 	pingTimeout = 2500 * time.Millisecond
 	// 成员心跳与陈旧清理:成员每 5 秒发一次探测帧保活,主机 25 秒无任何帧即判离线。
@@ -129,6 +130,8 @@ type Guest struct {
 
 	voiceMu   sync.RWMutex
 	voiceSink func(fromIP string, seq uint16, audio []byte)
+	scrMu     sync.RWMutex
+	scrSink   func(fromIP string, frameID uint32, fragIdx, fragCnt int, chunk []byte)
 	hbStop    chan struct{}
 	closeOnce sync.Once
 }
@@ -280,6 +283,16 @@ func (g *Guest) Recv() ([]byte, error) {
 			g.signalPing(nonce)
 			continue
 		}
+		if fromIP, receiverIP, fid, idx, cnt, chunk, ok := parseScreen(payload); ok {
+			_ = receiverIP // 成员侧收到的帧接收方必是本机(主机已按帧头投递)
+			g.scrMu.RLock()
+			sink := g.scrSink
+			g.scrMu.RUnlock()
+			if sink != nil {
+				sink(fromIP.String(), fid, idx, cnt, append([]byte(nil), chunk...))
+			}
+			continue
+		}
 		if fromIP, seq, audio, ok := parseVoice(payload); ok {
 			g.voiceMu.RLock()
 			sink := g.voiceSink
@@ -384,6 +397,21 @@ func (g *Guest) SetVoiceSink(fn func(fromIP string, seq uint16, audio []byte)) {
 	g.voiceMu.Lock()
 	defer g.voiceMu.Unlock()
 	g.voiceSink = fn
+}
+
+// SetScreenSink 设置屏幕分片接收回调;传 nil 停收。
+func (g *Guest) SetScreenSink(fn func(fromIP string, frameID uint32, fragIdx, fragCnt int, chunk []byte)) {
+	g.scrMu.Lock()
+	defer g.scrMu.Unlock()
+	g.scrSink = fn
+}
+
+// SendScreen 把一个屏幕分片发给主机(帧头标的接收方是最终观看方,由主机转交)。
+func (g *Guest) SendScreen(receiverIP net.IP, frameID uint32, fragIdx, fragCnt uint16, chunk []byte) error {
+	if _, err := g.pc.WriteToUDP(g.sess.Seal(packScreen(g.selfNet.IP, receiverIP, frameID, fragIdx, fragCnt, chunk)), g.remote); err != nil {
+		return fmt.Errorf("mesh: 发送屏幕分片失败: %w", err)
+	}
+	return nil
 }
 
 // SendVoice 把一帧语音发给主机(直连主机或经主机转给通话对方)。
@@ -522,6 +550,89 @@ func packVoice(sender net.IP, seq uint16, audio []byte) []byte {
 	return p
 }
 
+// packScreen 打包屏幕分片帧:魔数 + 发送方 + 接收方 + 帧号 + 分片序/数 + 分片。
+func packScreen(sender, receiver net.IP, frameID uint32, fragIdx, fragCnt uint16, chunk []byte) []byte {
+	p := make([]byte, 0, 20+len(chunk))
+	p = append(p, screenMagic...)
+	var b4 [4]byte
+	if v4 := sender.To4(); v4 != nil {
+		copy(b4[:], v4)
+	}
+	p = append(p, b4[:]...)
+	if v4 := receiver.To4(); v4 != nil {
+		copy(b4[:], v4)
+	}
+	p = append(p, b4[:]...)
+	var tmp [4]byte
+	binary.BigEndian.PutUint32(tmp[:], frameID)
+	p = append(p, tmp[:]...)
+	binary.BigEndian.PutUint16(tmp[:2], fragIdx)
+	p = append(p, tmp[:2]...)
+	binary.BigEndian.PutUint16(tmp[:2], fragCnt)
+	p = append(p, tmp[:2]...)
+	return append(p, chunk...)
+}
+
+// parseScreen 解包屏幕分片;分片数或序号不合法即判假。
+func parseScreen(payload []byte) (sender, receiver net.IP, frameID uint32, fragIdx, fragCnt int, chunk []byte, ok bool) {
+	const head = 4 + 4 + 4 + 4 + 2 + 2
+	if len(payload) < head || string(payload[:4]) != screenMagic {
+		return nil, nil, 0, 0, 0, nil, false
+	}
+	fragIdx = int(binary.BigEndian.Uint16(payload[16:18]))
+	fragCnt = int(binary.BigEndian.Uint16(payload[18:20]))
+	if fragCnt < 1 || fragCnt > 4096 || fragIdx >= fragCnt {
+		return nil, nil, 0, 0, 0, nil, false
+	}
+	return net.IP(payload[4:8]), net.IP(payload[8:12]),
+		binary.BigEndian.Uint32(payload[12:16]), fragIdx, fragCnt, payload[head:], true
+}
+
+// SetScreenSink 设置主机观看屏幕时的分片接收回调;传 nil 停收。
+func (h *Host) SetScreenSink(fn func(fromIP string, frameID uint32, fragIdx, fragCnt int, chunk []byte)) {
+	h.scrMu.Lock()
+	defer h.scrMu.Unlock()
+	h.scrSink = fn
+}
+
+// SendScreen 主机把一个屏幕分片发给指定成员观看方。
+func (h *Host) SendScreen(receiverIP net.IP, frameID uint32, fragIdx, fragCnt uint16, chunk []byte) error {
+	h.mu.RLock()
+	target := h.byIP[receiverIP.String()]
+	h.mu.RUnlock()
+	if target == nil {
+		return fmt.Errorf("mesh: 屏幕观看方不在房间内: %s", receiverIP)
+	}
+	h.rawSend(target, packScreen(h.selfIP, receiverIP, frameID, fragIdx, fragCnt, chunk))
+	return nil
+}
+
+// forwardScreen 按帧头把成员发来的分片转给观看方;观看方是主机则交回调。
+// 被禁言成员的屏幕帧与语音同口径丢弃(邀请信令那层也已过滤,这里防绕过)。
+func (h *Host) forwardScreen(from *member, senderIP, receiverIP net.IP, frameID uint32, fragIdx, fragCnt int, chunk []byte) {
+	h.voiceMu.RLock()
+	muted := h.mutedPeers[senderIP.String()]
+	h.voiceMu.RUnlock()
+	if muted {
+		return
+	}
+	if receiverIP.Equal(h.selfIP) {
+		h.scrMu.RLock()
+		sink := h.scrSink
+		h.scrMu.RUnlock()
+		if sink != nil {
+			sink(senderIP.String(), frameID, fragIdx, fragCnt, append([]byte(nil), chunk...))
+		}
+		return
+	}
+	h.mu.RLock()
+	target := h.byIP[receiverIP.String()]
+	h.mu.RUnlock()
+	if target != nil {
+		h.rawSend(target, packScreen(senderIP, receiverIP, frameID, uint16(fragIdx), uint16(fragCnt), chunk))
+	}
+}
+
 func parseVoice(payload []byte) (sender string, seq uint16, audio []byte, ok bool) {
 	const head = 4 + 4 + 2
 	if len(payload) < head || string(payload[:len(voiceMagic)]) != voiceMagic {
@@ -597,7 +708,9 @@ type Host struct {
 
 	voiceMu      sync.RWMutex
 	voicePairs   map[string]string // 成员 IP ↔ 通话对方 IP(主机 IP 表示与主机通话)
-	mutedPeers   map[string]bool   // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
+	scrMu        sync.RWMutex
+	scrSink      func(fromIP string, frameID uint32, fragIdx, fragCnt int, chunk []byte) // 主机观看屏幕时的接收回调
+	mutedPeers   map[string]bool                                                         // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
 	voiceSink    func(fromIP string, seq uint16, audio []byte)
 	voiceChannel map[string]bool // 群语音频道成员 IP 集合(含主机自)
 
@@ -803,6 +916,10 @@ func (h *Host) handle(from *net.UDPAddr, frame []byte) {
 	}
 	if _, seq, audio, ok := parseVoice(payload); ok {
 		h.handleVoice(m, seq, audio)
+		return
+	}
+	if senderIP, receiverIP, fid, idx, cnt, chunk, ok := parseScreen(payload); ok {
+		h.forwardScreen(m, senderIP, receiverIP, fid, idx, cnt, chunk)
 		return
 	}
 	h.dispatch(m, payload)

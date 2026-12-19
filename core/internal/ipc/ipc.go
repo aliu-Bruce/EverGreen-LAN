@@ -45,7 +45,6 @@ package ipc
 import (
 	"bufio"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -174,7 +173,11 @@ type Bridge struct {
 	scrPeerIP   string
 	scrPeerName string
 	scrStop     chan struct{} // 分享端采集循环停止信号
-	scrStream   stream.Stream // 当前屏幕流(两端共用字段,同一时刻只一侧持有)
+	// 观看端分片重组(scrMu 守护):未集齐的帧在新帧到达时直接丢弃。
+	scrFragID  uint32
+	scrFragCnt int
+	scrFrags   map[uint16][]byte
+	scrDoneID  uint32
 
 	// 语音发送路由快照:采集协程只读这里,避免与持 b.mu 的拆房路径互等。
 	routeMu    sync.Mutex
@@ -573,6 +576,7 @@ func (b *Bridge) opStartHost(req request) {
 	b.chat = chat.New(h.SelfIP(), "", true, h.Flow(), b.chatName, b.onChatEvent)
 	b.chat.SetFilter(b.isMutedIP)
 	h.SetVoiceSink(b.onVoiceFrame)
+	h.SetScreenSink(b.onScreenChunk)
 	go b.acceptLoop(h.Flow(), b.xfer, b.chat)
 	if a, err := disc.Announce(disc.AnnounceConfig{
 		Name:    name,
@@ -665,6 +669,7 @@ func (b *Bridge) opJoin(req request) {
 		b.chat.SetFilter(b.isMutedIP)
 		b.roomName = name
 		g.SetVoiceSink(b.onVoiceFrame)
+		g.SetScreenSink(b.onScreenChunk)
 		go b.acceptLoop(g.Flow(), xfer, b.chat)
 		g.StartHeartbeat()
 		b.mu.Unlock()
@@ -1029,8 +1034,6 @@ func (b *Bridge) dispatchStream(st stream.Stream, xfer *transfer.Manager, chatMg
 			go xfer.HandleAccepted(st, br, r.line)
 		case "chat":
 			chatMgr.HandleAccepted(st, br, r.line)
-		case "screen":
-			b.handleScreenStream(st, br)
 		default:
 			_ = st.Close()
 		}
@@ -1550,15 +1553,10 @@ func (b *Bridge) resetScreen(reason string, notify bool, errText string) {
 		close(b.scrStop)
 		b.scrStop = nil
 	}
-	st := b.scrStream
-	b.scrStream = nil
 	b.scrPhase = "idle"
 	b.scrPeerIP = ""
 	b.scrPeerName = ""
 	b.scrMu.Unlock()
-	if st != nil {
-		_ = st.Close()
-	}
 	if notify && peer != "" {
 		b.sendCallSignal(peer, "screen-stop")
 	}
@@ -1663,117 +1661,188 @@ func (b *Bridge) currentFlow() *stream.Session {
 	return nil
 }
 
-// startSharing 在收到对方同意后拨流并启动采集发送循环。
+// startSharing 在收到对方同意后启动采集流水线(采集协程 + 发送协程,中间只留最新帧)。
 func (b *Bridge) startSharing(peerIP string) {
 	defer func() {
 		if recover() != nil {
 			b.resetScreen("failed", true, "内部错误")
 		}
 	}()
-	flow := b.currentFlow()
-	if flow == nil {
-		b.resetScreen("failed", true, "不在房间中")
-		return
-	}
-	st, err := flow.Dial(net.ParseIP(peerIP).To4())
-	if err != nil {
-		b.resetScreen("failed", true, err.Error())
-		return
-	}
-	b.mu.Lock()
-	self := b.self
-	b.mu.Unlock()
 	b.scrMu.Lock()
 	if b.scrPhase != "outgoing" {
 		b.scrMu.Unlock()
-		_ = st.Close()
 		return
 	}
 	stop := make(chan struct{})
 	b.scrStop = stop
-	b.scrStream = st
 	b.scrPhase = "sharing"
 	name := b.scrPeerName
 	b.scrMu.Unlock()
-
-	hello, _ := json.Marshal(map[string]string{"t": "screen", "from": self})
-	if _, err := st.Write(append(hello, '\n')); err != nil {
-		b.resetScreen("failed", true, err.Error())
-		return
-	}
 	b.emitScreenState("sharing", "", peerIP, name)
-	go b.shareLoop(st, stop)
+	go b.shareLoop(peerIP, stop)
 }
 
-// shareLoop 以约 2fps 采集并发送 JPEG 帧;任一失败收尾整个会话。
-func (b *Bridge) shareLoop(st stream.Stream, stop <-chan struct{}) {
+// screenChunkSize 单个屏幕分片的负载上限(每片独立封包,留足路径 MTU 余量)。
+const screenChunkSize = 1200
+
+// shareLoop 采集线程约 30fps 产帧(编慢了就降档分辨率/质量,快了再升回),
+// 发送线程只发最新帧:积压宁可丢帧也不要越拖越晚(视频通话的取舍)。
+func (b *Bridge) shareLoop(peerIP string, stop <-chan struct{}) {
 	defer func() { _ = recover() }()
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
+	receiver := net.ParseIP(peerIP).To4()
+	if receiver == nil {
+		b.resetScreen("failed", true, "目标地址无效")
+		return
+	}
+	b.mu.Lock()
+	host, guest := b.host, b.guest
+	b.mu.Unlock()
+	sendChunk := func(frameID uint32, idx, cnt uint16, chunk []byte) error {
+		if host != nil {
+			return host.SendScreen(receiver, frameID, idx, cnt, chunk)
+		}
+		if guest != nil {
+			return guest.SendScreen(receiver, frameID, idx, cnt, chunk)
+		}
+		return fmt.Errorf("不在房间中")
+	}
+
+	type capResult struct{ jpg []byte }
+	frames := make(chan capResult, 1)
+	go func() {
+		defer func() { _ = recover() }()
+		widths := []int{1280, 1152, 960, 854}
+		quals := []int{55, 48, 40, 32}
+		lvl := 0
+		fastStreak := 0
+		ticker := time.NewTicker(33 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			start := time.Now()
+			jpg, err := screencap.CaptureJPEG(widths[lvl], quals[lvl])
+			dur := time.Since(start)
+			if err != nil {
+				b.resetScreen("failed", true, err.Error())
+				return
+			}
+			// 自适应:持续超预算降档,持续宽裕且已降档则逐级升回。
+			if dur > 45*time.Millisecond && lvl < len(widths)-1 {
+				lvl++
+				fastStreak = 0
+			} else if dur < 25*time.Millisecond {
+				fastStreak++
+				if fastStreak >= 90 && lvl > 0 {
+					lvl--
+					fastStreak = 0
+				}
+			} else {
+				fastStreak = 0
+			}
+			select {
+			case frames <- capResult{jpg}:
+			default:
+				// 发送跟不上:丢掉排队最旧帧,永远只发最新画面。
+				select {
+				case <-frames:
+				default:
+				}
+				select {
+				case frames <- capResult{jpg}:
+				default:
+				}
+			}
+		}
+	}()
+
+	var frameID uint32
 	for {
 		select {
 		case <-stop:
 			return
-		case <-ticker.C:
-		}
-		jpg, err := screencap.CaptureJPEG(1280, 55)
-		if err != nil {
-			b.resetScreen("failed", true, err.Error())
-			return
-		}
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], uint32(len(jpg)))
-		if _, err := st.Write(hdr[:]); err != nil {
-			b.resetScreen("failed", false, "")
-			return
-		}
-		if _, err := st.Write(jpg); err != nil {
-			b.resetScreen("failed", false, "")
-			return
+		case fr := <-frames:
+			frameID++
+			cnt := (len(fr.jpg) + screenChunkSize - 1) / screenChunkSize
+			if cnt < 1 || cnt > 65535 {
+				continue
+			}
+			failed := false
+			for i := 0; i < cnt; i++ {
+				lo := i * screenChunkSize
+				hi := lo + screenChunkSize
+				if hi > len(fr.jpg) {
+					hi = len(fr.jpg)
+				}
+				if err := sendChunk(frameID, uint16(i), uint16(cnt), fr.jpg[lo:hi]); err != nil {
+					b.resetScreen("failed", false, "")
+					failed = true
+					break
+				}
+			}
+			if failed {
+				return
+			}
 		}
 	}
 }
 
-// handleScreenStream 是观看端读帧循环:状态不对或对端不对直接关流。
-func (b *Bridge) handleScreenStream(st stream.Stream, br *bufio.Reader) {
+// onScreenChunk 是观看端分片重组入口:集齐一帧才上屏,新帧到达即弃未齐旧帧。
+func (b *Bridge) onScreenChunk(fromIP string, frameID uint32, fragIdx, fragCnt int, chunk []byte) {
 	defer func() { _ = recover() }()
 	b.scrMu.Lock()
-	if b.scrPhase != "incoming" && b.scrPhase != "connecting" {
+	if b.scrPhase != "incoming" && b.scrPhase != "connecting" && b.scrPhase != "viewing" {
 		b.scrMu.Unlock()
-		_ = st.Close()
 		return
 	}
-	peer := st.Peer()
-	if peer != b.scrPeerIP {
+	if fromIP != b.scrPeerIP {
 		b.scrMu.Unlock()
-		_ = st.Close()
 		return
 	}
-	name := b.scrPeerName
+	if b.scrDoneID != 0 && frameID <= b.scrDoneID {
+		b.scrMu.Unlock()
+		return // 已处理完的旧帧分片
+	}
+	if frameID != b.scrFragID {
+		b.scrFragID = frameID
+		b.scrFragCnt = fragCnt
+		b.scrFrags = map[uint16][]byte{}
+	}
+	if fragCnt != b.scrFragCnt || fragIdx < 0 || fragIdx >= fragCnt {
+		b.scrMu.Unlock()
+		return
+	}
+	b.scrFrags[uint16(fragIdx)] = chunk
+	if len(b.scrFrags) < fragCnt {
+		b.scrMu.Unlock()
+		return
+	}
+	parts := make([][]byte, fragCnt)
+	for i := 0; i < fragCnt; i++ {
+		parts[i] = b.scrFrags[uint16(i)]
+	}
+	b.scrDoneID = frameID
+	b.scrFrags = nil
+	b.scrFragID = 0
+	prev := b.scrPhase
 	b.scrPhase = "viewing"
-	b.scrStream = st
+	peer, name := b.scrPeerIP, b.scrPeerName
 	b.scrMu.Unlock()
-	b.emitScreenState("viewing", "", peer, name)
-	defer func() { b.resetScreen("remote", false, "") }()
 
-	var hdr [4]byte
-	for {
-		if _, err := io.ReadFull(br, hdr[:]); err != nil {
-			return
-		}
-		n := binary.BigEndian.Uint32(hdr[:])
-		if n == 0 || n > 2*1024*1024 {
-			return
-		}
-		data := make([]byte, n)
-		if _, err := io.ReadFull(br, data); err != nil {
-			return
-		}
-		b.send(map[string]any{
-			"type": "event", "name": "screen-frame", "from": peer,
-			"data": base64.StdEncoding.EncodeToString(data),
-		})
+	if prev != "viewing" {
+		b.emitScreenState("viewing", "", peer, name)
 	}
+	joined := make([]byte, 0, fragCnt*screenChunkSize)
+	for _, part := range parts {
+		joined = append(joined, part...)
+	}
+	b.send(map[string]any{
+		"type": "event", "name": "screen-frame", "from": peer,
+		"data": base64.StdEncoding.EncodeToString(joined),
+	})
 }
 
 func (b *Bridge) opCallHangup(req request) {
@@ -2244,10 +2313,12 @@ func (b *Bridge) teardownLocked() {
 		b.chat = nil
 	}
 	if b.host != nil {
+		b.host.SetScreenSink(nil)
 		b.host.SetVoiceSink(nil)
 		b.host.ClearVoicePair(b.selfIPLocked())
 	}
 	if b.guest != nil {
+		b.guest.SetScreenSink(nil)
 		b.guest.SetVoiceSink(nil)
 	}
 	b.roomName = ""

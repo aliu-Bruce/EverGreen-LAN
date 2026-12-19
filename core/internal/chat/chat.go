@@ -95,6 +95,7 @@ type Manager struct {
 	peerNames map[string]string    // 成员 IP → 显示名(从握手与消息信封学习)
 	filter    func(ip string) bool // 非 nil 时丢弃被过滤成员发来的消息/信令(禁言)
 	writeMu   sync.Mutex           // 串行化各流的整行写入,防多协程交错
+	dialMu    sync.Mutex           // 拨号单飞:同一时刻只建一条流,避免两端对“赢家流”选得不一致把首行写丢
 	// 主机侧撤回账本:消息 ID → 发送方与收到时刻。撤回时限与身份以此为准,
 	// 不信发送方自报的时间戳;仅主机记录,成员侧不建账。
 	recent map[string]recentMsg
@@ -305,7 +306,11 @@ func (m *Manager) peerStream(ip string) (stream.Stream, bool) {
 }
 
 // ensurePeer 取得(或拨号建立)到成员 ip 的流。
+// 拨号段全程持 dialMu 单飞:并发的两路拨号若各自建流,本端注册的赢家与对端
+// 注册的赢家可能不是同一条,先写出的首行会被对端关流时丢掉(入房后立刻发消息即中招)。
 func (m *Manager) ensurePeer(ip string) (stream.Stream, error) {
+	m.dialMu.Lock()
+	defer m.dialMu.Unlock()
 	if st, ok := m.peerStream(ip); ok {
 		return st, nil
 	}
