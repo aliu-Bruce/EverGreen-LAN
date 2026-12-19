@@ -35,6 +35,10 @@ type Manager struct {
 	seq       uint16
 	lastHeard map[string]time.Time
 	levels    map[string]float64 // 对端 IP → 最近帧的平滑 RMS 电平(0~1,供波形/亮度指示)
+	selfLevel float64            // 本机麦克风最近帧的平滑 RMS(供通话界面的电平条)
+	selfAt    time.Time
+	gate      bool      // 噪声门开关:安静帧以静音帧代替发出
+	gateLoud  time.Time // 噪声门:最近一次超过阈值的时刻(滞留窗口防吞字头)
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -96,6 +100,8 @@ func (m *Manager) startWith(peers []string, inID, outID int) error {
 	m.peers = peerSet(peers)
 	m.lastHeard = map[string]time.Time{}
 	m.levels = map[string]float64{}
+	m.selfLevel = 0
+	m.gateLoud = time.Time{}
 	m.muted = false
 	m.seq = 0
 	m.active = true
@@ -104,8 +110,12 @@ func (m *Manager) startWith(peers []string, inID, outID int) error {
 	m.mu.Unlock()
 
 	dev.startCapture(func(pcm []byte) {
+		rms := frameRMS(pcm)
 		m.mu.Lock()
+		m.selfLevel = 0.6*m.selfLevel + 0.4*rms
+		m.selfAt = time.Now()
 		muted := m.muted
+		open := m.gatePassLocked(rms, m.selfAt)
 		m.mu.Unlock()
 		if muted {
 			return
@@ -114,6 +124,9 @@ func (m *Manager) startWith(peers []string, inID, outID int) error {
 		m.seq++
 		seq := m.seq
 		m.mu.Unlock()
+		if !open {
+			pcm = make([]byte, len(pcm)) // 噪声门关时段:发静音帧保持时序与序号连续
+		}
 		_ = m.sendFn(seq, EncodeFrame(pcm))
 	})
 	m.wg.Add(1)
@@ -136,20 +149,11 @@ func (m *Manager) Play(fromIP string, seq uint16, audio []byte) {
 	}
 	m.lastHeard[fromIP] = time.Now()
 	// 电平指示:按本帧 PCM 算 RMS 再指数平滑(界面波形/亮度用)。
-	if pcm := DecodeFrame(audio); len(pcm) >= 2 {
-		var sum float64
-		n := len(pcm) / 2
-		for i := 0; i < n; i++ {
-			v := float64(int16(uint16(pcm[i*2])|uint16(pcm[i*2+1])<<8)) / 32768
-			sum += v * v
+	if rms := frameRMS(DecodeFrame(audio)); rms > 0 {
+		if old, ok := m.levels[fromIP]; ok {
+			rms = 0.55*old + 0.45*rms
 		}
-		if n > 0 {
-			rms := math.Sqrt(sum / float64(n))
-			if old, ok := m.levels[fromIP]; ok {
-				rms = 0.55*old + 0.45*rms
-			}
-			m.levels[fromIP] = rms
-		}
+		m.levels[fromIP] = rms
 	}
 	jb := m.jb
 	m.mu.Unlock()
@@ -187,6 +191,56 @@ func (m *Manager) Speaking() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// frameRMS 计算一段 16-bit 小端 PCM 的归一化 RMS(0~1)。
+func frameRMS(pcm []byte) float64 {
+	n := len(pcm) / 2
+	if n == 0 {
+		return 0
+	}
+	var sum float64
+	for i := 0; i < n; i++ {
+		v := float64(int16(uint16(pcm[i*2])|uint16(pcm[i*2+1])<<8)) / 32768
+		sum += v * v
+	}
+	return math.Sqrt(sum / float64(n))
+}
+
+// gateThresholdRMS 噪声门阈值:低于此电平视为环境声(约 -38dBFS)。
+const gateThresholdRMS = 0.012
+
+// gatePassLocked 判定本帧是否放行(须已持 m.mu)。
+// 关时永远放行;开时:本帧够响立刻放行并刷新滞留时刻,否则在最近响过 200ms 内仍放行(防吞字头/尾)。
+func (m *Manager) gatePassLocked(rms float64, now time.Time) bool {
+	if !m.gate {
+		return true
+	}
+	if rms >= gateThresholdRMS {
+		m.gateLoud = now
+		return true
+	}
+	return now.Sub(m.gateLoud) < 200*time.Millisecond
+}
+
+// SelfLevel 返回本机麦克风的平滑 RMS 电平;600ms 无新帧时视为静默归零。
+func (m *Manager) SelfLevel() float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.active || m.selfAt.IsZero() || time.Since(m.selfAt) > 600*time.Millisecond {
+		return 0
+	}
+	return m.selfLevel
+}
+
+// SetGate 开关噪声门(安静时段以静音帧代替发出,滤掉键盘/风扇等环境声)。
+func (m *Manager) SetGate(on bool) {
+	m.mu.Lock()
+	m.gate = on
+	if on {
+		m.gateLoud = time.Time{}
+	}
+	m.mu.Unlock()
 }
 
 // SetMuted 静音本机麦克风(停发、不停收)。

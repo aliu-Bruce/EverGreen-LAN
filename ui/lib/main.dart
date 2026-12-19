@@ -343,6 +343,7 @@ class _ShellState extends State<Shell> {
                                   goHome: () => setState(() => _page = ShellPage.home),
                                   onCreate: _goCreate,
                                   onJoin: _goJoin,
+                                  onOpenSettings: () => setState(() => _page = ShellPage.settings),
                                 ),
                               ),
                             ),
@@ -569,7 +570,8 @@ class _PageSwitcher extends StatefulWidget {
   final VoidCallback goHome;
   final VoidCallback onCreate;
   final VoidCallback onJoin;
-  const _PageSwitcher({required this.page, required this.goHome, required this.onCreate, required this.onJoin});
+  final VoidCallback? onOpenSettings;
+  const _PageSwitcher({required this.page, required this.goHome, required this.onCreate, required this.onJoin, this.onOpenSettings});
 
   @override
   State<_PageSwitcher> createState() => _PageSwitcherState();
@@ -631,7 +633,7 @@ class _PageSwitcherState extends State<_PageSwitcher> with SingleTickerProviderS
           },
         ),
       ShellPage.join => JoinPage(key: const ValueKey('join'), goHome: widget.goHome),
-      ShellPage.room => RoomPage(key: const ValueKey('room'), goHome: widget.goHome, onCreate: widget.onCreate, onJoin: widget.onJoin),
+      ShellPage.room => RoomPage(key: const ValueKey('room'), goHome: widget.goHome, onCreate: widget.onCreate, onJoin: widget.onJoin, onOpenSettings: widget.onOpenSettings),
       ShellPage.chat => const ChatPage(),
       ShellPage.settings => const SettingsPage(),
     };

@@ -309,6 +309,8 @@
   "room.unmute": "解除禁言",
   "room.block": "拉黑",
   "room.unblock": "取消拉黑",
+  "set.noiseGate": "噪声门（降噪）",
+  "set.noiseGateHint": "安静时段不发送声音，滤掉键盘和风扇等环境声",
   "music.title": "房间音乐",
   "music.play": "播放音乐",
   "music.pickFile": "选择音频文件",

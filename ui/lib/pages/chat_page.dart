@@ -296,6 +296,10 @@ class _ChatPageState extends State<ChatPage> {
                     ),
                   ),
                 ),
+                if (inChan) ...[
+                  const SizedBox(width: 8),
+                  EgLevelBar(level: app.selfLevel, height: 38),
+                ],
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(

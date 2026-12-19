@@ -309,6 +309,8 @@
   "room.unmute": "発言許可",
   "room.block": "ブロック",
   "room.unblock": "ブロック解除",
+  "set.noiseGate": "ノイズゲート",
+  "set.noiseGateHint": "静かなときは音声を送らず、キーボードやファンなどの環境音を抑えます",
   "music.title": "ルームミュージック",
   "music.play": "音楽を再生",
   "music.pickFile": "オーディオファイルを選択",

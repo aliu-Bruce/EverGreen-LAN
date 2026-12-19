@@ -24,6 +24,7 @@ class Prefs {
   bool autostart = false; // 开机自启(系统登录自启项,见 core/autostart.dart)
   int audioInId = -1; // 录音设备序号,-1 = 系统默认
   int audioOutId = -1; // 放音设备序号,-1 = 系统默认
+  bool noiseGate = false; // 噪声门:安静时段以静音帧代替发出(滤环境声)
   String savedCode = ''; // DPAPI 保护后的房间码(见 core/dpapi.dart)
   String savedPeer = ''; // 成员侧:上次加入的房主地址 host:port
   String savedRole = ''; // host / guest
@@ -89,6 +90,7 @@ class Prefs {
       autostart = obj['autostart'] == true;
       audioInId = (obj['audioInId'] as num?)?.toInt() ?? -1;
       audioOutId = (obj['audioOutId'] as num?)?.toInt() ?? -1;
+      noiseGate = obj['noiseGate'] == true;
       savedCode = (obj['savedCode'] as String?) ?? '';
       savedPeer = (obj['savedPeer'] as String?) ?? '';
       savedRole = (obj['savedRole'] as String?) ?? '';
@@ -118,6 +120,7 @@ class Prefs {
         'autostart': autostart,
         'audioInId': audioInId,
         'audioOutId': audioOutId,
+        'noiseGate': noiseGate,
         'savedCode': savedCode,
         'savedPeer': savedPeer,
         'savedRole': savedRole,

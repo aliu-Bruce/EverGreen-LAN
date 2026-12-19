@@ -128,6 +128,7 @@ type request struct {
 	Peers    []string `json:"peers"`
 	InDev    *int     `json:"inDev"`
 	OutDev   *int     `json:"outDev"`
+	Gate     *bool    `json:"gate"`
 }
 
 // 平台能力以函数变量注入:生产走真实实现,测试可换成不建网卡的假设备。
@@ -364,6 +365,8 @@ func (b *Bridge) dispatch(line string) {
 		b.opCallHangup(req)
 	case "call-mute":
 		b.opCallMute(req)
+	case "call-gate":
+		b.opCallGate(req)
 	case "kick-member":
 		b.opKickMember(req)
 	case "mute-member":
@@ -2470,6 +2473,9 @@ func (b *Bridge) applyAudioDevs(req request) {
 	if req.OutDev != nil {
 		b.audioOutID = *req.OutDev
 	}
+	if req.Gate != nil && b.voice != nil {
+		b.voice.SetGate(*req.Gate)
+	}
 }
 
 // opSetRequireApproval 房主开关入房审批(本场会话级)。
@@ -2625,15 +2631,25 @@ func (b *Bridge) opVoiceChannel(req request) {
 	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "channel", "members": members})
 }
 
-// opVoiceSpeaking 回报最近有发声的对端列表与各自电平(说话指示轮询)。
+// opVoiceSpeaking 回报最近有发声的对端列表、各自电平与本机电平(说话指示轮询)。
 func (b *Bridge) opVoiceSpeaking(req request) {
 	speaking := []string{}
 	levels := map[string]float64{}
+	selfLevel := 0.0
 	if b.voice != nil {
 		speaking = b.voice.Speaking()
 		levels = b.voice.Levels()
+		selfLevel = b.voice.SelfLevel()
 	}
-	b.send(map[string]any{"type": "ok", "id": req.ID, "speaking": speaking, "levels": levels})
+	b.send(map[string]any{"type": "ok", "id": req.ID, "speaking": speaking, "levels": levels, "selfLevel": selfLevel})
+}
+
+// opCallGate 开关噪声门(通话中从设置页切换时用)。
+func (b *Bridge) opCallGate(req request) {
+	if b.voice != nil {
+		b.voice.SetGate(req.Enabled)
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "gate": req.Enabled})
 }
 
 // opAudioDevices 列出系统录音/放音设备。

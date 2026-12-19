@@ -553,6 +553,40 @@ class EgSeat extends StatelessWidget {
   }
 }
 
+// 竖条电平仪:麦克风图标旁常放一根,高度随当前电平(动画平滑跟随)。
+class EgLevelBar extends StatelessWidget {
+  final double level; // 0~1
+  final double height;
+  const EgLevelBar({super.key, required this.level, this.height = 38});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Eg.of(context).c;
+    final v = level.clamp(0.0, 1.0);
+    return Container(
+      width: 6,
+      height: height,
+      decoration: BoxDecoration(color: c.line2.withValues(alpha: 0.5), borderRadius: BorderRadius.circular(99)),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(99),
+        child: Stack(
+          children: [
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: AnimatedFractionallySizedBox(
+                duration: const Duration(milliseconds: 120),
+                curve: Curves.easeOutCubic,
+                heightFactor: v,
+                child: ColoredBox(color: v > 0.85 ? c.bad : c.acc),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // 空态英雄卡:大图标座 + 标题 + 说明 + 可选出口。靠 tonal 底色分区,不用虚线边。
 class EgEmptyHero extends StatelessWidget {
   final IconData icon;

@@ -517,6 +517,17 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
               ),
+              _Row(
+                title: app.langs.t('set.noiseGate'),
+                hint: app.langs.t('set.noiseGateHint'),
+                ctl: EgSwitch(
+                  value: app.prefs.noiseGate,
+                  onChanged: (v) {
+                    unawaited(app.setNoiseGate(v));
+                    setState(() {});
+                  },
+                ),
+              ),
               ],
             ],
           ),

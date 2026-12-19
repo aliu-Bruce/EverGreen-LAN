@@ -309,6 +309,8 @@
   "room.unmute": "채팅 허용",
   "room.block": "차단",
   "room.unblock": "차단 해제",
+  "set.noiseGate": "노이즈 게이트",
+  "set.noiseGateHint": "조용한 구간에는 소리를 보내지 않아 키보드/팬 소음을 줄입니다",
   "music.title": "방 음악",
   "music.play": "음악 재생",
   "music.pickFile": "오디오 파일 선택",

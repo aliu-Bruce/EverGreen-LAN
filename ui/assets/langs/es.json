@@ -309,6 +309,8 @@
   "room.unmute": "Quitar silencio",
   "room.block": "Bloquear",
   "room.unblock": "Desbloquear",
+  "set.noiseGate": "Puerta de ruido",
+  "set.noiseGateHint": "Envía silencio en los momentos tranquilos para filtrar teclado y ventiladores",
   "music.title": "Música de la sala",
   "music.play": "Reproducir música",
   "music.pickFile": "Elige un archivo de audio",

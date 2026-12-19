@@ -19,7 +19,8 @@ class RoomPage extends StatefulWidget {
   final VoidCallback goHome;
   final VoidCallback onCreate;
   final VoidCallback onJoin;
-  const RoomPage({super.key, required this.goHome, required this.onCreate, required this.onJoin});
+  final VoidCallback? onOpenSettings;
+  const RoomPage({super.key, required this.goHome, required this.onCreate, required this.onJoin, this.onOpenSettings});
 
   @override
   State<RoomPage> createState() => _RoomPageState();
@@ -221,7 +222,7 @@ class _RoomPageState extends State<RoomPage> {
         ),
 
         // 通话条:呼叫中/来电/通话中/结束提示,没通话时不占位。
-        _CallBar(app: app),
+        _CallBar(app: app, onOpenSettings: widget.onOpenSettings),
 
         // 房间码(主机)或房主信息(成员)
         if (hosting) ...[
@@ -580,7 +581,8 @@ class _ShareRow extends StatelessWidget {
 // 通话条:呼叫中/来电/通话中/结束提示;空闲时不占位。
 class _CallBar extends StatelessWidget {
   final AppState app;
-  const _CallBar({required this.app});
+  final VoidCallback? onOpenSettings;
+  const _CallBar({required this.app, this.onOpenSettings});
 
   @override
   Widget build(BuildContext context) {
@@ -637,13 +639,40 @@ class _CallBar extends StatelessWidget {
                 ),
               ),
               if (phase == 'active') ...[
-                EgButton(
-                  label: app.callMuted ? t('call.unmute') : t('call.mute'),
-                  small: true,
-                  onPressed: () => app.setCallMuted(!app.callMuted),
+                Tooltip(
+                  message: app.callMuted ? t('call.unmute') : t('call.mute'),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => app.setCallMuted(!app.callMuted),
+                      child: EgSeat(
+                        icon: app.callMuted ? Symbols.mic_off_rounded : Symbols.mic_rounded,
+                        size: 40,
+                        iconSize: 22,
+                        seatColor: app.callMuted ? c.badDim : c.accDim,
+                        iconColor: app.callMuted ? c.bad : c.acc,
+                        fill: app.callMuted ? 0 : 1,
+                      ),
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 8),
+                EgLevelBar(level: app.selfLevel, height: 40),
+                const SizedBox(width: 8),
                 EgButton(label: t('call.hangup'), kind: EgBtnKind.danger, small: true, onPressed: app.hangupCall),
+                if (onOpenSettings != null) ...[
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: t('call.audio'),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: onOpenSettings,
+                        child: EgSeat(icon: Symbols.settings_rounded, size: 40, iconSize: 20, seatColor: c.panel2, iconColor: c.muted),
+                      ),
+                    ),
+                  ),
+                ],
               ] else if (phase == 'outgoing') ...[
                 EgButton(label: t('call.hangup'), kind: EgBtnKind.danger, small: true, onPressed: app.hangupCall),
               ] else if (phase == 'incoming') ...[

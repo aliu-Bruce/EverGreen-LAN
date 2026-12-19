@@ -166,6 +166,7 @@ class AppState extends ChangeNotifier {
   Set<String> voiceMembers = {};
   Set<String> speakingIPs = {};
   Map<String, double> voiceLevels = {}; // 成员 IP → 归一化电平(0~1,说话亮度/波形条用)
+  double selfLevel = 0; // 本机麦克风电平(通话/频道条旁的竖条用)
 
   // 延迟历史( sparkline 用,最近 30 次成功测量的毫秒值)。
   Map<String, List<int>> latencyHistory = {};
@@ -1003,19 +1004,28 @@ class AppState extends ChangeNotifier {
   Future<void> inviteCall(String peerIP) async {
     if (!inRoom || peerIP.isEmpty || callBusy) return;
     try {
-      await bridge.request({'op': 'call-invite', 'peer': peerIP, 'inDev': prefs.audioInId, 'outDev': prefs.audioOutId});
+      await bridge.request({'op': 'call-invite', 'peer': peerIP, 'inDev': prefs.audioInId, 'outDev': prefs.audioOutId, 'gate': prefs.noiseGate});
     } catch (_) {}
   }
 
   Future<void> respondCall(bool accept) async {
     try {
-      await bridge.request({'op': 'call-respond', 'accept': accept, 'inDev': prefs.audioInId, 'outDev': prefs.audioOutId});
+      await bridge.request({'op': 'call-respond', 'accept': accept, 'inDev': prefs.audioInId, 'outDev': prefs.audioOutId, 'gate': prefs.noiseGate});
     } catch (_) {}
   }
 
   Future<void> hangupCall() async {
     try {
       await bridge.request({'op': 'call-hangup'});
+    } catch (_) {}
+  }
+
+  Future<void> setNoiseGate(bool on) async {
+    prefs.noiseGate = on;
+    unawaited(prefs.save());
+    notifyListeners();
+    try {
+      await bridge.request({'op': 'call-gate', 'enabled': on});
     } catch (_) {}
   }
 
@@ -1284,6 +1294,7 @@ class AppState extends ChangeNotifier {
         'peers': _channelPeers(),
         'inDev': prefs.audioInId,
         'outDev': prefs.audioOutId,
+        'gate': prefs.noiseGate,
       }, timeout: const Duration(seconds: 10));
       voiceChannel = join;
       if (join) callMuted = false; // 核心每次入频道都重置未静音,本地标记同步
@@ -1308,7 +1319,10 @@ class AppState extends ChangeNotifier {
           if (v is num) nextLevels[k.toString()] = (v.toDouble() * 2.2).clamp(0.0, 1.0);
         });
       }
+      final rawSelf = ack['selfLevel'];
+      final nextSelf = rawSelf is num ? (rawSelf.toDouble() * 2.2).clamp(0.0, 1.0) : 0.0;
       var changed = next.length != speakingIPs.length || !next.containsAll(speakingIPs);
+      if ((nextSelf - selfLevel).abs() > 0.04) changed = true;
       if (!changed && nextLevels.length == voiceLevels.length) {
         for (final e in nextLevels.entries) {
           if (((voiceLevels[e.key] ?? 0) - e.value).abs() > 0.04) {
@@ -1322,6 +1336,7 @@ class AppState extends ChangeNotifier {
       if (changed) {
         speakingIPs = next;
         voiceLevels = nextLevels;
+        selfLevel = nextSelf;
         notifyListeners();
       }
     } catch (_) {}
@@ -1721,6 +1736,7 @@ class AppState extends ChangeNotifier {
             voiceMembers = {};
             speakingIPs = {};
             voiceLevels = {};
+            selfLevel = 0;
           }
         } else if (name == 'chat-recall') {
           applyChatRecall((msg['id'] as String?) ?? '', (msg['from'] as String?) ?? '');
@@ -1785,6 +1801,7 @@ class AppState extends ChangeNotifier {
       voiceMembers = {};
       speakingIPs = {};
       voiceLevels = {};
+      selfLevel = 0;
       latencyHistory = {};
       _historyRoomKey = null;
       roster = [];

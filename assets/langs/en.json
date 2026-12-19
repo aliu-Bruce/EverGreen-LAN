@@ -309,6 +309,8 @@
   "room.unmute": "Unmute member",
   "room.block": "Block",
   "room.unblock": "Unblock",
+  "set.noiseGate": "Noise gate",
+  "set.noiseGateHint": "Send silence during quiet moments to filter out keyboard/fan noise",
   "music.title": "Room music",
   "music.play": "Play music",
   "music.pickFile": "Choose an audio file",
