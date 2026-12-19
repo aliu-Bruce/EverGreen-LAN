@@ -65,9 +65,10 @@ type CallSignal struct {
 
 // RosterMember 是名册里的一员(主机推送给成员的全员名单)。
 type RosterMember struct {
-	IP    string
-	Name  string
-	Muted bool
+	IP     string
+	Name   string
+	Muted  bool
+	Direct bool // 该成员与接收方之间走成员间直连(主机行恒为真)
 }
 
 // Event 是聊天管理器的输出事件,Kind 为 msg / call / roster / recall。
@@ -92,10 +93,11 @@ type Manager struct {
 
 	mu        sync.Mutex
 	peers     map[string]stream.Stream
-	peerNames map[string]string    // 成员 IP → 显示名(从握手与消息信封学习)
-	filter    func(ip string) bool // 非 nil 时丢弃被过滤成员发来的消息/信令(禁言)
-	writeMu   sync.Mutex           // 串行化各流的整行写入,防多协程交错
-	dialMu    sync.Mutex           // 拨号单飞:同一时刻只建一条流,避免两端对“赢家流”选得不一致把首行写丢
+	peerNames map[string]string                    // 成员 IP → 显示名(从握手与消息信封学习)
+	filter    func(ip string) bool                 // 非 nil 时丢弃被过滤成员发来的消息/信令(禁言)
+	directFn  func(viewerIP, memberIP string) bool // 名册个性化:该成员与接收方是否直连(仅主机侧用)
+	writeMu   sync.Mutex                           // 串行化各流的整行写入,防多协程交错
+	dialMu    sync.Mutex                           // 拨号单飞:同一时刻只建一条流,避免两端对“赢家流”选得不一致把首行写丢
 	// 主机侧撤回账本:消息 ID → 发送方与收到时刻。撤回时限与身份以此为准,
 	// 不信发送方自报的时间戳;仅主机记录,成员侧不建账。
 	recent map[string]recentMsg
@@ -213,11 +215,20 @@ func (m *Manager) rosterMembers() []RosterMember {
 }
 
 func (m *Manager) sendRosterTo(st stream.Stream) {
+	viewer := st.Peer()
 	members := make([]wireRosterMember, 0)
 	for _, r := range m.rosterMembers() {
-		members = append(members, wireRosterMember{IP: r.IP, Name: r.Name, Muted: r.Muted})
+		direct := r.IP != viewer && m.directFn != nil && m.directFn(viewer, r.IP)
+		members = append(members, wireRosterMember{IP: r.IP, Name: r.Name, Muted: r.Muted, Direct: direct})
 	}
 	_ = m.writeLine(st, wireRoster{T: "roster", Members: members})
+}
+
+// SetDirectFn 设置名册的直连判定(给 broadcastRoster 个性化用);仅主机侧需要。
+func (m *Manager) SetDirectFn(fn func(viewerIP, memberIP string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.directFn = fn
 }
 
 func (m *Manager) broadcastRoster(exceptIP string) {
@@ -551,7 +562,7 @@ func (m *Manager) handleLine(peerIP string, line []byte) {
 		}
 		members := make([]RosterMember, 0, len(w.Members))
 		for _, r := range w.Members {
-			members = append(members, RosterMember{IP: r.IP, Name: r.Name, Muted: r.Muted})
+			members = append(members, RosterMember{IP: r.IP, Name: r.Name, Muted: r.Muted, Direct: r.Direct})
 			m.noteName(r.IP, r.Name)
 		}
 		m.emit(Event{Kind: "roster", Roster: members})
@@ -565,9 +576,10 @@ type wireHello struct {
 }
 
 type wireRosterMember struct {
-	IP    string `json:"ip"`
-	Name  string `json:"name"`
-	Muted bool   `json:"muted"`
+	IP     string `json:"ip"`
+	Name   string `json:"name"`
+	Muted  bool   `json:"muted"`
+	Direct bool   `json:"direct"`
 }
 
 type wireRoster struct {

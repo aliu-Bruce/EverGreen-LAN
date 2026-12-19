@@ -605,6 +605,9 @@ func (b *Bridge) opStartHost(req request) {
 	b.xfer = transfer.New(h.SelfIP(), h.Flow(), b.transferEvent)
 	b.chat = chat.New(h.SelfIP(), "", true, h.Flow(), b.chatName, b.onChatEvent)
 	b.chat.SetFilter(b.isMutedIP)
+	b.chat.SetDirectFn(func(viewer, member string) bool {
+		return h.IsDirectPair(viewer, member)
+	})
 	h.SetVoiceSink(b.onVoiceFrame)
 	h.SetMusicSink(b.onMusicAU)
 	h.SetScreenSink(b.onScreenChunk)
@@ -760,11 +763,12 @@ func (b *Bridge) opMembers(req request) {
 	case "joined":
 		gtx, grx := b.guest.Stats()
 		list = []mesh.MemberInfo{{
-			Name: b.guest.HostName(),
-			IP:   b.guest.HostIP().String(),
-			Pub:  hex.EncodeToString(b.guest.PeerPub()),
-			Tx:   grx, // 主机发给本端的
-			Rx:   gtx, // 本端发给主机的
+			Name:   b.guest.HostName(),
+			IP:     b.guest.HostIP().String(),
+			Pub:    hex.EncodeToString(b.guest.PeerPub()),
+			Tx:     grx, // 主机发给本端的
+			Rx:     gtx, // 本端发给主机的
+			Direct: true,
 		}}
 	}
 	state := b.state

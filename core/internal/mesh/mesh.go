@@ -4,6 +4,7 @@
 package mesh
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -39,6 +40,13 @@ const (
 	voiceMagic  = "EGV1"    // 语音帧:发送方地址(4) + 序号(2) + μ-law 音频
 	screenMagic = "EGS1"    // 屏幕分片帧:发送方(4) + 接收方(4) + 帧号(4) + 分片序(2) + 分片数(2) + 模式(1) + 分片
 	musicMagic  = "EGM1"    // 音乐帧:发送方(4) + 时间戳(8,100ns) + 序号(4) + AAC 访问单元
+	// 成员间直连控制帧(均在与主机的加密会话内,序号类按长度精确匹配):
+	dirInfoMagic  = "EGLDIR1"  // 主机→成员:对端信息 = 隧道IP(4)+公钥(32)+公网地址IP(4)+端口(2)
+	dirReadyMagic = "EGLDRED1" // 成员→主机:直连探测已通 = 对端隧道IP(4)
+	dirUpMagic    = "EGLDIRU1" // 主机→成员:直连对已激活 = 对端隧道IP(4)
+	dirDownMagic  = "EGLDIRX1" // 双向:直连断开 = 对端隧道IP(4)
+	dirProbeMagic = "EGLDPNG1" // 直连探测(直连会话内加密):nonce(8)+零地址(4)
+	dirPongMagic  = "EGLDPONG" // 探测回音(直连会话内加密):nonce(8)+零地址(4)
 
 	pingTimeout = 2500 * time.Millisecond
 	// 成员心跳与陈旧清理:成员每 5 秒发一次探测帧保活,主机 25 秒无任何帧即判离线。
@@ -60,6 +68,8 @@ type MemberInfo struct {
 	// Tx 为该成员发出的,Rx 为该成员收到的。均为会话累计值。
 	Tx int64 `json:"tx"`
 	Rx int64 `json:"rx"`
+	// Direct 为真表示与该成员之间走直连路径(主机行恒为真:成员↔主机本就是直达 socket)。
+	Direct bool `json:"direct"`
 }
 
 // ErrKicked 表示成员已被房主移出房间(Guest.Recv 收到踢出帧后返回)。
@@ -136,6 +146,15 @@ type Guest struct {
 	musMu     sync.RWMutex
 	musSink   func(fromIP string, pts int64, seq uint32, au []byte)
 	hbStop    chan struct{}
+
+	// 与主机通道的收包已拆成 hostLoop 独占读 socket,IP 包统一进 inq,
+	// 直连 socket 的包也汇入同一队列,Recv 只从队列里取。
+	id        *crypto.Identity
+	psk       []byte
+	inq       chan []byte
+	recvErr   error
+	directsMu sync.Mutex
+	directs   map[string]*directLink
 	closeOnce sync.Once
 }
 
@@ -150,6 +169,8 @@ func DialGuest(addr string, psk []byte, id *crypto.Identity, name string, timeou
 	if err != nil {
 		return nil, fmt.Errorf("mesh: 打开本地端口失败: %w", err)
 	}
+	_ = pc.SetReadBuffer(4 << 20)
+	_ = pc.SetWriteBuffer(4 << 20)
 	deadline := time.Now().Add(timeout)
 	if timeout == 0 {
 		deadline = time.Now().Add(time.Hour)
@@ -228,8 +249,13 @@ func DialGuest(addr string, psk []byte, id *crypto.Identity, name string, timeou
 			pingPending: map[[8]byte]chan struct{}{},
 			hbStop:      make(chan struct{}),
 			selfNet:     &net.IPNet{IP: cloneIP, Mask: net.CIDRMask(prefix, 32)},
+			id:          id,
+			psk:         append([]byte(nil), psk...),
+			inq:         make(chan []byte, 1024),
+			directs:     map[string]*directLink{},
 		}
 		g.flow = stream.NewSession(guestFlow{g})
+		go g.hostLoop()
 		return g, nil
 	}
 }
@@ -247,8 +273,17 @@ func (g *Guest) Stats() (tx, rx int64) {
 	return g.outBytes.Load(), g.inBytes.Load()
 }
 
-// Send 投递一个 IP 包到主机;单播与广播的去向由主机裁决。
+// Send 投递一个 IP 包:已有激活直连的成员走直连 socket,其余经主机中转;
+// 流帧(首字节 <0x40)不走 IP 目的解析,恒走主机(可靠流只在主机中继上成立)。
 func (g *Guest) Send(pkt []byte) error {
+	if len(pkt) >= 20 && pkt[0]>>4 == 4 {
+		dst := net.IP(pkt[16:20]).String()
+		if link := g.directLinkFor(dst); link != nil && link.activated.Load() {
+			_, _ = g.pc.WriteToUDP(link.sess.Seal(pkt), link.remoteAddr())
+			g.outBytes.Add(int64(len(pkt)))
+			return nil
+		}
+	}
 	if _, err := g.pc.WriteToUDP(g.sess.Seal(pkt), g.remote); err != nil {
 		return fmt.Errorf("mesh: 发送失败: %w", err)
 	}
@@ -256,70 +291,461 @@ func (g *Guest) Send(pkt []byte) error {
 	return nil
 }
 
-// Recv 取一个来自房间的 IP 包;无效帧与重复分配帧静默丢弃,继续等待。
-func (g *Guest) Recv() ([]byte, error) {
+// hostLoop 独占读主机 socket:控制帧就地处理,IP 包入队;Recv 只从队列取(直连包同样入队)。
+func (g *Guest) hostLoop() {
 	buf := make([]byte, 65535)
 	for {
-		n, _, err := g.pc.ReadFromUDP(buf)
+		n, from, err := g.pc.ReadFromUDP(buf)
 		if err != nil {
-			return nil, fmt.Errorf("mesh: 接收失败: %w", err)
+			g.recvErr = fmt.Errorf("mesh: 接收失败: %w", err)
+			close(g.inq)
+			return
 		}
 		payload, err := g.sess.Open(buf[:n])
 		if err != nil {
+			// 不是主机发的:可能是某条直连的对端(同一 socket 复用,按会解读包)。
+			if g.tryDirectPayload(buf[:n], from) {
+				continue
+			}
 			continue // 噪声或伪造帧
 		}
 		g.inBytes.Add(int64(len(payload)))
-		if isAssign(payload) {
-			continue // 主机对重连的幂等重发,首帧分配在握手内已消费
+		if g.handleHostPayload(payload) {
+			return // 被踢出:recvErr 已置、inq 已关
 		}
-		if isKick(payload) {
-			return nil, ErrKicked
-		}
-		if nonce, targetIP, ok := parsePing(payload, pingMagic); ok {
-			// 主机转来的探测:目标是本机才回音。
-			if targetIP.Equal(g.selfNet.IP) {
-				_, _ = g.pc.WriteToUDP(g.sess.Seal(packPing(pongMagic, nonce, g.selfNet.IP)), g.remote)
-			}
-			continue
-		}
-		if nonce, _, ok := parsePing(payload, pongMagic); ok {
-			g.signalPing(nonce)
-			continue
-		}
-		if fromIP, receiverIP, fid, idx, cnt, mode, chunk, ok := parseScreen(payload); ok {
-			_ = receiverIP // 成员侧收到的帧接收方必是本机(主机已按帧头投递)
-			g.scrMu.RLock()
-			sink := g.scrSink
-			g.scrMu.RUnlock()
-			if sink != nil {
-				sink(fromIP.String(), fid, idx, cnt, mode, append([]byte(nil), chunk...))
-			}
-			continue
-		}
-		if fromIP, pts, seq, au, ok := parseMusic(payload); ok {
-			g.musMu.RLock()
-			sink := g.musSink
-			g.musMu.RUnlock()
-			if sink != nil {
-				sink(fromIP.String(), pts, seq, append([]byte(nil), au...))
-			}
-			continue
-		}
-		if fromIP, seq, audio, ok := parseVoice(payload); ok {
-			g.voiceMu.RLock()
-			sink := g.voiceSink
-			g.voiceMu.RUnlock()
-			if sink != nil {
-				sink(fromIP, seq, append([]byte(nil), audio...))
-			}
-			continue
-		}
-		if len(payload) > 0 && payload[0] < 0x40 {
-			g.flow.Dispatch(g.hostTunnelIP(), payload)
-			continue // 流帧交给可靠流层,不当作 IP 包
-		}
-		return payload, nil
 	}
+}
+
+// handleHostPayload 处理一条主机通道解出的负载;返回 true 表示应停止收包循环(被踢)。
+func (g *Guest) handleHostPayload(payload []byte) bool {
+	if isAssign(payload) {
+		return false // 主机幂等重发,首帧分配在握手内已消费
+	}
+	if isKick(payload) {
+		g.recvErr = ErrKicked
+		close(g.inq)
+		return true
+	}
+	if peerIP, pub, addr, ok := parseDirInfo(payload); ok {
+		g.startDirect(peerIP, pub, addr)
+		return false
+	}
+	if peerIP, ok := parseDirCtrl(payload, dirUpMagic); ok {
+		g.activateDirect(peerIP)
+		return false
+	}
+	if peerIP, ok := parseDirCtrl(payload, dirDownMagic); ok {
+		g.teardownDirect(peerIP, false)
+		return false
+	}
+	if nonce, targetIP, ok := parsePing(payload, pingMagic); ok {
+		// 主机转来的探测:目标是本机才回音。
+		if targetIP.Equal(g.selfNet.IP) {
+			_, _ = g.pc.WriteToUDP(g.sess.Seal(packPing(pongMagic, nonce, g.selfNet.IP)), g.remote)
+		}
+		return false
+	}
+	if nonce, _, ok := parsePing(payload, pongMagic); ok {
+		g.signalPing(nonce)
+		return false
+	}
+	if fromIP, pts, seq, au, ok := parseMusic(payload); ok {
+		g.musMu.RLock()
+		sink := g.musSink
+		g.musMu.RUnlock()
+		if sink != nil {
+			sink(fromIP.String(), pts, seq, append([]byte(nil), au...))
+		}
+		return false
+	}
+	if fromIP, receiverIP, fid, idx, cnt, mode, chunk, ok := parseScreen(payload); ok {
+		_ = receiverIP // 成员侧收到的帧接收方必是本机(主机已按帧头投递)
+		g.scrMu.RLock()
+		sink := g.scrSink
+		g.scrMu.RUnlock()
+		if sink != nil {
+			sink(fromIP.String(), fid, idx, cnt, mode, append([]byte(nil), chunk...))
+		}
+		return false
+	}
+	if fromIP, seq, audio, ok := parseVoice(payload); ok {
+		g.voiceMu.RLock()
+		sink := g.voiceSink
+		g.voiceMu.RUnlock()
+		if sink != nil {
+			sink(fromIP, seq, append([]byte(nil), audio...))
+		}
+		return false
+	}
+	if len(payload) > 0 && payload[0] < 0x40 {
+		g.flow.Dispatch(g.hostTunnelIP(), payload)
+		return false // 流帧交给可靠流层,不当作 IP 包
+	}
+	select {
+	case g.inq <- payload:
+	default: // 队列满即丢(转发不该被慢消费方堵住)
+	}
+	return false
+}
+
+// Recv 取一个来自房间的 IP 包(主机通道或直连汇入同一队列);无效帧与重复分配帧在上游已丢弃。
+func (g *Guest) Recv() ([]byte, error) {
+	pkt, ok := <-g.inq
+	if !ok {
+		if g.recvErr != nil {
+			return nil, g.recvErr
+		}
+		return nil, fmt.Errorf("mesh: 连接已关闭")
+	}
+	return pkt, nil
+}
+
+// ---- 成员间直连 ----
+// 主机在成员入房时互发对方公钥与公网地址,双方各自建直连 socket 互相探测打洞;
+// 两边都探通后向主机报告就绪,主机确认后通知双方改走直连并停止中继该对流量。
+
+type directLink struct {
+	peerIP    net.IP
+	sess      *crypto.Session
+	pc        *net.UDPConn // 与主机通道共用同一 socket(打洞必须同一本地端口),teardown 不关它
+	remoteMu  sync.Mutex
+	remote    *net.UDPAddr
+	activated atomic.Bool
+	upCh      chan struct{}
+	stopCh    chan struct{}
+	closeOnce sync.Once
+
+	probeMu     sync.Mutex
+	probeNonce  [8]byte
+	probeSentAt time.Time
+	firstPong   bool
+	lastPongNs  atomic.Int64
+}
+
+func (l *directLink) remoteAddr() *net.UDPAddr {
+	l.remoteMu.Lock()
+	defer l.remoteMu.Unlock()
+	return l.remote
+}
+
+func (g *Guest) directLinkFor(ip string) *directLink {
+	g.directsMu.Lock()
+	defer g.directsMu.Unlock()
+	return g.directs[ip]
+}
+
+// HasDirect 报告与指定隧道 IP 的直连是否已激活(界面名册展示用)。
+func (g *Guest) HasDirect(peerIP string) bool {
+	l := g.directLinkFor(peerIP)
+	return l != nil && l.activated.Load()
+}
+
+func (g *Guest) startDirect(peerIP net.IP, pub []byte, pubAddr *net.UDPAddr) {
+	if peerIP == nil || g.selfNet == nil || peerIP.Equal(g.selfNet.IP) {
+		return
+	}
+	key := peerIP.String()
+	if g.directLinkFor(key) != nil {
+		return
+	}
+	initiator := bytes.Compare(g.selfNet.IP.To4(), peerIP.To4()) < 0
+	sess, err := crypto.Exchange(g.id, pub, initiator, g.psk)
+	if err != nil {
+		return
+	}
+	link := &directLink{
+		peerIP: append(net.IP(nil), peerIP...),
+		sess:   sess,
+		pc:     g.pc, // 与主机共用同一 socket:打洞必须从同一本地端口出去
+		remote: cloneAddr(pubAddr),
+		upCh:   make(chan struct{}),
+		stopCh: make(chan struct{}),
+	}
+	g.directsMu.Lock()
+	if g.directs[key] != nil {
+		g.directsMu.Unlock()
+		return
+	}
+	g.directs[key] = link
+	g.directsMu.Unlock()
+	go link.probeLoop(g)
+}
+
+func (g *Guest) activateDirect(peerIP net.IP) {
+	l := g.directLinkFor(peerIP.String())
+	if l != nil && l.activated.CompareAndSwap(false, true) {
+		close(l.upCh)
+	}
+}
+
+// teardownDirect 拆掉一条直连;notify 为 true 时告知主机恢复中继。
+func (g *Guest) teardownDirect(peerIP net.IP, notify bool) {
+	key := peerIP.String()
+	g.directsMu.Lock()
+	l := g.directs[key]
+	if l != nil {
+		delete(g.directs, key)
+	}
+	g.directsMu.Unlock()
+	if l == nil {
+		return
+	}
+	wasActive := l.activated.Load()
+	l.teardown()
+	if notify && wasActive {
+		_, _ = g.pc.WriteToUDP(g.sess.Seal(packDirCtrl(dirDownMagic, peerIP)), g.remote)
+	}
+}
+
+func (l *directLink) teardown() {
+	l.closeOnce.Do(func() {
+		close(l.stopCh)
+	})
+}
+
+// tryDirectPayload 依次尝试用各条直连会话解包(同一 socket 复用的分流);解开并处理返回 true。
+func (g *Guest) tryDirectPayload(data []byte, from *net.UDPAddr) bool {
+	g.directsMu.Lock()
+	links := make([]*directLink, 0, len(g.directs))
+	for _, l := range g.directs {
+		links = append(links, l)
+	}
+	g.directsMu.Unlock()
+	for _, l := range links {
+		payload, err := l.sess.Open(data)
+		if err != nil {
+			continue
+		}
+		g.handleDirectPayload(l, payload, from)
+		return true
+	}
+	return false
+}
+
+func (g *Guest) handleDirectPayload(l *directLink, payload []byte, from *net.UDPAddr) {
+	if nonce, _, ok := parsePing(payload, dirPongMagic); ok {
+		now := time.Now()
+		l.lastPongNs.Store(now.UnixNano())
+		l.onPong(g, nonce, from, now)
+		return
+	}
+	if nonce, _, ok := parsePing(payload, dirProbeMagic); ok {
+		_, _ = g.pc.WriteToUDP(l.sess.Seal(packPing(dirPongMagic, nonce, nil)), from)
+		return
+	}
+	if len(payload) > 0 && payload[0]>>4 == 4 {
+		g.inBytes.Add(int64(len(payload)))
+		select {
+		case g.inq <- payload:
+		default:
+		}
+	}
+}
+
+// onPong 处理探测回音:首次通时量首包往返,达标(250ms 内)才向主机报告就绪。
+func (l *directLink) onPong(g *Guest, nonce [8]byte, from *net.UDPAddr, now time.Time) {
+	l.probeMu.Lock()
+	if l.firstPong || nonce != l.probeNonce {
+		l.probeMu.Unlock()
+		return
+	}
+	l.firstPong = true
+	rtt := now.Sub(l.probeSentAt)
+	l.probeMu.Unlock()
+
+	l.remoteMu.Lock()
+	l.remote = cloneAddr(from)
+	l.remoteMu.Unlock()
+
+	if rtt > 250*time.Millisecond {
+		// 首包就慢过中继预期:放弃直连,留在中继路径。
+		go g.teardownDirect(l.peerIP, false)
+		return
+	}
+	_, _ = g.pc.WriteToUDP(g.sess.Seal(packDirCtrl(dirReadyMagic, l.peerIP)), g.remote)
+}
+
+func (l *directLink) sendProbe() {
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	l.probeMu.Lock()
+	l.probeNonce = nonce
+	l.probeSentAt = time.Now()
+	l.probeMu.Unlock()
+	_, _ = l.pc.WriteToUDP(l.sess.Seal(packPing(dirProbeMagic, nonce, l.peerIP)), l.remoteAddr())
+}
+
+// probeLoop 阶段一:100ms 一探直到主机激活或 4 秒超时放弃;阶段二:5 秒保活,15 秒无回音拆链。
+func (l *directLink) probeLoop(g *Guest) {
+	deadline := time.Now().Add(4 * time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	l.sendProbe()
+phase1:
+	for {
+		select {
+		case <-l.stopCh:
+			return
+		case <-l.upCh:
+			break phase1
+		case <-tick.C:
+			if time.Now().After(deadline) {
+				g.teardownDirect(l.peerIP, false)
+				return
+			}
+			l.sendProbe()
+		}
+	}
+	if l.lastPongNs.Load() == 0 {
+		l.lastPongNs.Store(time.Now().UnixNano())
+	}
+	keep := time.NewTicker(5 * time.Second)
+	defer keep.Stop()
+	for {
+		select {
+		case <-l.stopCh:
+			return
+		case <-keep.C:
+			l.sendProbe()
+			if time.Since(time.Unix(0, l.lastPongNs.Load())) > 15*time.Second {
+				g.teardownDirect(l.peerIP, true)
+				return
+			}
+		}
+	}
+}
+
+// ---- 直连控制帧助手 ----
+
+func packDirCtrl(magic string, peerIP net.IP) []byte {
+	out := make([]byte, 0, len(magic)+4)
+	out = append(out, magic...)
+	var b4 [4]byte
+	if v4 := peerIP.To4(); v4 != nil {
+		copy(b4[:], v4)
+	}
+	return append(out, b4[:]...)
+}
+
+func parseDirCtrl(payload []byte, magic string) (net.IP, bool) {
+	if len(payload) != len(magic)+4 || string(payload[:len(magic)]) != magic {
+		return nil, false
+	}
+	return net.IP(payload[len(magic):]), true
+}
+
+// parseDirInfo 解主机发的对端信息帧:隧道IP(4) + 公钥(32) + 公网IP(4) + 端口(2)。
+func parseDirInfo(payload []byte) (net.IP, []byte, *net.UDPAddr, bool) {
+	const head = 7 + 4 + 32 + 4 + 2
+	if len(payload) != head || string(payload[:7]) != dirInfoMagic {
+		return nil, nil, nil, false
+	}
+	ip := net.IP(append([]byte(nil), payload[7:11]...))
+	pub := append([]byte(nil), payload[11:43]...)
+	pubIP := net.IP(append([]byte(nil), payload[43:47]...))
+	port := int(binary.BigEndian.Uint16(payload[47:49]))
+	return ip, pub, &net.UDPAddr{IP: pubIP, Port: port}, true
+}
+
+func pairKey(a, b string) string {
+	if a < b {
+		return a + "|" + b
+	}
+	return b + "|" + a
+}
+
+func pairHas(key, ip string) bool {
+	return strings.HasPrefix(key, ip+"|") || strings.HasSuffix(key, "|"+ip)
+}
+
+// isDirectPair 报告该成员对的直连是否已由主机激活(调用方持锁与否均可:内部自锁)。
+func (h *Host) isDirectPair(a, b net.IP) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.directPairs[pairKey(a.String(), b.String())]
+}
+
+// IsDirectPair 对外版(名册 Direct 标记用):任一端是主机自己也算直连(主机通道本就是直达 socket)。
+func (h *Host) IsDirectPair(aIP, bIP string) bool {
+	if aIP == h.selfIP.String() || bIP == h.selfIP.String() {
+		return true
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.directPairs[pairKey(aIP, bIP)]
+}
+
+// sendDirInfo 把 peer 的信息发给 dst(加密走 dst 的会话)。
+func (h *Host) sendDirInfo(dst, peer *member) {
+	if peer.ip == nil || len(peer.pubRaw) != 32 || peer.addr == nil {
+		return
+	}
+	p := make([]byte, 0, 49)
+	p = append(p, dirInfoMagic...)
+	var b4 [4]byte
+	copy(b4[:], peer.ip.To4())
+	p = append(p, b4[:]...)
+	p = append(p, peer.pubRaw...)
+	ipv4 := peer.addr.IP.To4()
+	if ipv4 == nil {
+		return
+	}
+	copy(b4[:], ipv4)
+	p = append(p, b4[:]...)
+	var b2 [2]byte
+	binary.BigEndian.PutUint16(b2[:], uint16(peer.addr.Port))
+	p = append(p, b2[:]...)
+	h.rawSend(dst, p)
+}
+
+// broadcastDirectInfos 新成员入房后与每个已有正式成员互发直连信息。
+func (h *Host) broadcastDirectInfos(m *member) {
+	h.mu.RLock()
+	others := make([]*member, 0, len(h.byIP))
+	for _, o := range h.byIP {
+		if o != m && !o.pend && o.ip != nil {
+			others = append(others, o)
+		}
+	}
+	h.mu.RUnlock()
+	for _, o := range others {
+		h.sendDirInfo(m, o)
+		h.sendDirInfo(o, m)
+	}
+}
+
+// handleDirReady 记录单向就绪;双向齐了就激活对并停掉中继(通知两端)。
+func (h *Host) handleDirReady(from *member, peerIP net.IP) {
+	if from.ip == nil {
+		return
+	}
+	key := from.ip.String() + "|" + peerIP.String()
+	h.mu.Lock()
+	h.directReady[key] = true
+	pk := pairKey(from.ip.String(), peerIP.String())
+	both := h.directReady[from.ip.String()+"|"+peerIP.String()] &&
+		h.directReady[peerIP.String()+"|"+from.ip.String()]
+	peer := h.byIP[peerIP.String()]
+	if both {
+		h.directPairs[pk] = true
+	}
+	h.mu.Unlock()
+	if both && peer != nil {
+		h.rawSend(from, packDirCtrl(dirUpMagic, peer.ip))
+		h.rawSend(peer, packDirCtrl(dirUpMagic, from.ip))
+	}
+}
+
+// handleDirDown 拆对并恢复中继。
+func (h *Host) handleDirDown(from *member, peerIP net.IP) {
+	if from.ip == nil {
+		return
+	}
+	h.mu.Lock()
+	delete(h.directPairs, pairKey(from.ip.String(), peerIP.String()))
+	delete(h.directReady, from.ip.String()+"|"+peerIP.String())
+	delete(h.directReady, peerIP.String()+"|"+from.ip.String())
+	h.mu.Unlock()
 }
 
 // hostTunnelIP 推算主机在房间内的隧道地址(子网首个可用地址)。
@@ -478,6 +904,16 @@ func (g *Guest) Close() error {
 	g.closeOnce.Do(func() {
 		if g.hbStop != nil {
 			close(g.hbStop)
+		}
+		g.directsMu.Lock()
+		links := make([]*directLink, 0, len(g.directs))
+		for _, l := range g.directs {
+			links = append(links, l)
+		}
+		g.directs = map[string]*directLink{}
+		g.directsMu.Unlock()
+		for _, l := range links {
+			l.teardown()
 		}
 		if g.flow != nil {
 			g.flow.Close()
@@ -793,6 +1229,7 @@ func isFlood(dst net.IP, sub *net.IPNet) bool {
 type member struct {
 	addr     *net.UDPAddr
 	pub      string
+	pubRaw   []byte // 原始公钥字节(签发直连信息用)
 	sess     *crypto.Session
 	name     string
 	ip       net.IP
@@ -839,6 +1276,8 @@ type Host struct {
 	musMu        sync.RWMutex
 	musSink      func(fromIP string, pts int64, seq uint32, au []byte) // 主机聆听音乐时的接收回调
 	musicFrom    string                                                // 获批的 DJ 成员 IP(仅其音乐帧被转发);空 = 无人被批
+	directPairs  map[string]bool                                       // 已激活直连的成员对(键为 pairKey)
+	directReady  map[string]bool                                       // 单向就绪标记:主动方IP|对端IP
 	mutedPeers   map[string]bool                                       // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
 	voiceSink    func(fromIP string, seq uint16, audio []byte)
 	voiceChannel map[string]bool // 群语音频道成员 IP 集合(含主机自)
@@ -863,6 +1302,8 @@ func NewHost(port int, psk []byte, id *crypto.Identity, name, cidr string) (*Hos
 // NewHostOn 在已绑定的套接字上构造主机。
 // cidr 形如 10.66.7.1/24:本机取其中地址,成员从同段依次分配。
 func NewHostOn(pc *net.UDPConn, psk []byte, id *crypto.Identity, name, cidr string) (*Host, error) {
+	_ = pc.SetReadBuffer(4 << 20)
+	_ = pc.SetWriteBuffer(4 << 20)
 	ip, ipnet, err := net.ParseCIDR(cidr)
 	if err != nil {
 		pc.Close()
@@ -886,6 +1327,8 @@ func NewHostOn(pc *net.UDPConn, psk []byte, id *crypto.Identity, name, cidr stri
 		voiceChannel: map[string]bool{},
 		approvals:    map[string]bool{},
 		denied:       map[string]bool{},
+		directPairs:  map[string]bool{},
+		directReady:  map[string]bool{},
 		localOut:     make(chan []byte, 256),
 		done:         make(chan struct{}),
 	}
@@ -1025,6 +1468,15 @@ func (h *Host) handle(from *net.UDPAddr, frame []byte) {
 		h.admit(m)
 		h.mu.Unlock()
 		h.sendAssign(m)
+		h.broadcastDirectInfos(m)
+		return
+	}
+	if peerIP, ok := parseDirCtrl(payload, dirReadyMagic); ok {
+		h.handleDirReady(m, peerIP)
+		return
+	}
+	if peerIP, ok := parseDirCtrl(payload, dirDownMagic); ok {
+		h.handleDirDown(m, peerIP)
 		return
 	}
 	if isLeave(payload) {
@@ -1158,6 +1610,7 @@ func (h *Host) handshake(from *net.UDPAddr, pub []byte, name string) {
 			return
 		}
 		m.sess, m.at, m.pend = sess, time.Now(), true
+		m.pubRaw = append([]byte(nil), pub...)
 		m.name = clipName(name) // 重连可换名,以最新一次握手为准
 	} else {
 		if h.pendingCount() >= pendingCap {
@@ -1167,7 +1620,7 @@ func (h *Host) handshake(from *net.UDPAddr, pub []byte, name string) {
 		if err != nil {
 			return
 		}
-		m := &member{addr: cloneAddr(from), pub: key, sess: sess, name: clipName(name), at: time.Now(), pend: true}
+		m := &member{addr: cloneAddr(from), pub: key, pubRaw: append([]byte(nil), pub...), sess: sess, name: clipName(name), at: time.Now(), pend: true}
 		h.byAddr[from.String()] = m
 		h.byPub[key] = m
 	}
@@ -1345,10 +1798,10 @@ func (h *Host) dispatch(m *member, pkt []byte) {
 	h.mu.RLock()
 	to := h.byIP[dst.String()]
 	h.mu.RUnlock()
-	if to != nil {
+	if to != nil && !h.isDirectPair(m.ip, dst) {
 		h.rawSend(to, pkt)
 	}
-	// 未知目的(段外等)按无路由丢弃
+	// 未知目的(段外等)按无路由丢弃;已激活直连的成员对不在这里转发(防重复投递)
 }
 
 // Send 把本机协议栈发出的 IP 包送进房间:单播按目的转发,广播与组播洪水全房间。
@@ -1650,7 +2103,7 @@ func (h *Host) Members() []MemberInfo {
 		out = append(out, MemberInfo{
 			Name: m.name, IP: m.ip.String(), Pub: m.pub,
 			Muted: h.IsMutedMember(m.ip.String()),
-			Tx:    m.outBytes.Load(), Rx: m.inBytes.Load(),
+			Tx:    m.outBytes.Load(), Rx: m.inBytes.Load(), Direct: true,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1740,6 +2193,17 @@ func (h *Host) removeMember(m *member) {
 		h.voiceMu.Lock()
 		delete(h.voiceChannel, m.ip.String())
 		h.voiceMu.Unlock()
+		// 直连对一并摘除,并通知对端拆直连(回到中继)。
+		for k := range h.directPairs {
+			if pairHas(k, m.ip.String()) {
+				delete(h.directPairs, k)
+			}
+		}
+		for k := range h.directReady {
+			if strings.HasPrefix(k, m.ip.String()+"|") || strings.HasSuffix(k, "|"+m.ip.String()) {
+				delete(h.directReady, k)
+			}
+		}
 	}
 }
 
