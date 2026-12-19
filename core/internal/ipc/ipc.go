@@ -708,6 +708,17 @@ func (b *Bridge) opJoin(req request) {
 		g.SetVoiceSink(b.onVoiceFrame)
 		g.SetMusicSink(b.onMusicAU)
 		g.SetScreenSink(b.onScreenChunk)
+		// 私聊端到端:chat/文件优先走直连会话(房主不可见内容),未激活回退主机流。
+		b.chat.SetDirectFlowFn(func(ip string) *stream.Session { return g.DirectSession(ip) })
+		xfer.SetDirectFlowFn(func(peer string) *stream.Session { return g.DirectSession(peer) })
+		g.SetDirectStreamHandler(func(peerIP string, sess *stream.Session) {
+			go b.acceptLoop(sess, xfer, b.chat)
+		})
+		g.SetDirectActivatedHandler(func(peerIP string) {
+			if b.chat != nil {
+				b.chat.ClosePeer(peerIP) // 既有私聊流切换到直连(下一条消息重新建流)
+			}
+		})
 		go b.acceptLoop(g.Flow(), xfer, b.chat)
 		g.StartHeartbeat()
 		b.mu.Unlock()
@@ -782,7 +793,8 @@ func (b *Bridge) opMembers(req request) {
 	b.send(map[string]any{"type": "members", "id": req.ID, "state": state, "list": list})
 }
 
-// opSendFile 向房间内成员发起文件传输:主机可指定任一成员,成员侧只发主机。
+// opSendFile 向房间内成员发起文件传输:主机可指定任一成员;成员侧可发给任意成员
+// (有直连走直连流,没有经主机流转发;目标不存在时由流层的投递找不到路由而失败)。
 func (b *Bridge) opSendFile(req request) {
 	if req.Path == "" {
 		b.errID(req.ID, "缺少要发送的文件路径")
@@ -802,11 +814,10 @@ func (b *Bridge) opSendFile(req request) {
 			}
 		}
 	case "joined":
-		target = b.guest.HostIP()
-		if req.To != "" {
-			if ip4 := net.ParseIP(req.To).To4(); ip4 == nil || !ip4.Equal(target) {
-				target = nil
-			}
+		if req.To == "" {
+			target = b.guest.HostIP()
+		} else if ip4 := net.ParseIP(req.To).To4(); ip4 != nil {
+			target = ip4
 		}
 	}
 	b.mu.Unlock()

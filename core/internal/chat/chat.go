@@ -96,6 +96,7 @@ type Manager struct {
 	peerNames map[string]string                    // 成员 IP → 显示名(从握手与消息信封学习)
 	filter    func(ip string) bool                 // 非 nil 时丢弃被过滤成员发来的消息/信令(禁言)
 	directFn  func(viewerIP, memberIP string) bool // 名册个性化:该成员与接收方是否直连(仅主机侧用)
+	flowFn    func(ip string) *stream.Session      // 非 nil 时优先用直连会话建流(端到端,主机不可见)
 	writeMu   sync.Mutex                           // 串行化各流的整行写入,防多协程交错
 	dialMu    sync.Mutex                           // 拨号单飞:同一时刻只建一条流,避免两端对“赢家流”选得不一致把首行写丢
 	// 主机侧撤回账本:消息 ID → 发送方与收到时刻。撤回时限与身份以此为准,
@@ -262,6 +263,13 @@ func (m *Manager) filtered(ip string) bool {
 	return fn != nil && fn(ip)
 }
 
+// SetDirectFlowFn 设置直连流选择器(成员侧:激活的直连优先,未激活回 nil 走主机流)。
+func (m *Manager) SetDirectFlowFn(fn func(ip string) *stream.Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.flowFn = fn
+}
+
 // ClosePeer 关闭与指定成员的流(踢人时用;读循环退出后名册自动广播更新)。
 func (m *Manager) ClosePeer(ip string) {
 	if st, ok := m.peerStream(ip); ok {
@@ -329,7 +337,13 @@ func (m *Manager) ensurePeer(ip string) (stream.Stream, error) {
 	if addr == nil {
 		return nil, fmt.Errorf("chat: 成员地址无效 %q", ip)
 	}
-	st, err := m.flow.Dial(addr)
+	flow := m.flow
+	if m.flowFn != nil {
+		if s := m.flowFn(ip); s != nil {
+			flow = s
+		}
+	}
+	st, err := flow.Dial(addr)
 	if err != nil {
 		return nil, err
 	}

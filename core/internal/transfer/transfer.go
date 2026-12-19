@@ -84,6 +84,8 @@ type Manager struct {
 	self net.IP
 	flow *stream.Session
 	emit func(Event)
+	// directFn 非 nil 时优先用直连会话发送(端到端,主机不可见文件内容);未激活回 nil 走主机流。
+	directFn func(peer string) *stream.Session
 
 	mu     sync.Mutex
 	tasks  map[string]*task
@@ -127,6 +129,13 @@ func New(self net.IP, flow *stream.Session, emit func(Event)) *Manager {
 		offers: map[string]*incoming{},
 		done:   make(chan struct{}),
 	}
+}
+
+// SetDirectFlowFn 设置直连流选择器(成员侧用;主机侧不设)。
+func (m *Manager) SetDirectFlowFn(fn func(peer string) *stream.Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.directFn = fn
 }
 
 // Serve 接收并处理来流;应在独立协程运行。
@@ -315,7 +324,13 @@ func (m *Manager) newID() string {
 func (m *Manager) runSend(t *task) {
 	fail := func(err error) { m.finish(t, false, err.Error()) }
 
-	st, err := m.flow.Dial(t.peer)
+	flow := m.flow
+	if m.directFn != nil {
+		if s := m.directFn(t.peer.String()); s != nil {
+			flow = s
+		}
+	}
+	st, err := flow.Dial(t.peer)
 	if err != nil {
 		fail(fmt.Errorf("建立流失败: %w", err))
 		return

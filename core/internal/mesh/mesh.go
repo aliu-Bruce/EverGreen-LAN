@@ -149,13 +149,15 @@ type Guest struct {
 
 	// 与主机通道的收包已拆成 hostLoop 独占读 socket,IP 包统一进 inq,
 	// 直连 socket 的包也汇入同一队列,Recv 只从队列里取。
-	id        *crypto.Identity
-	psk       []byte
-	inq       chan []byte
-	recvErr   error
-	directsMu sync.Mutex
-	directs   map[string]*directLink
-	closeOnce sync.Once
+	id                *crypto.Identity
+	psk               []byte
+	inq               chan []byte
+	recvErr           error
+	directsMu         sync.Mutex
+	directs           map[string]*directLink
+	directStreamFn    func(peerIP string, sess *stream.Session) // 直连会话已建(桥接层挂接受循环)
+	directActivatedFn func(peerIP string)                       // 直连被主机激活(桥接层切换既有流)
+	closeOnce         sync.Once
 }
 
 // DialGuest 向主机发起加入:握手 → 入房证明 → 领取地址。
@@ -407,7 +409,8 @@ func (g *Guest) Recv() ([]byte, error) {
 type directLink struct {
 	peerIP    net.IP
 	sess      *crypto.Session
-	pc        *net.UDPConn // 与主机通道共用同一 socket(打洞必须同一本地端口),teardown 不关它
+	flow      *stream.Session // 端到端可靠流(仅直连激活后供聊天/文件私聊使用,房主看不见内容)
+	pc        *net.UDPConn    // 与主机通道共用同一 socket(打洞必须同一本地端口),teardown 不关它
 	remoteMu  sync.Mutex
 	remote    *net.UDPAddr
 	activated atomic.Bool
@@ -440,6 +443,20 @@ func (g *Guest) HasDirect(peerIP string) bool {
 	return l != nil && l.activated.Load()
 }
 
+// directFlow 是直连会话的传输层:把流帧用配对会话加密后从同一 socket 发给对端。
+type directFlow struct {
+	g *Guest
+	l *directLink
+}
+
+func (d directFlow) Deliver(dst net.IP, data []byte) error {
+	if dst == nil || !dst.Equal(d.l.peerIP) {
+		return stream.ErrNoRoute
+	}
+	_, err := d.g.pc.WriteToUDP(d.l.sess.Seal(data), d.l.remoteAddr())
+	return err
+}
+
 func (g *Guest) startDirect(peerIP net.IP, pub []byte, pubAddr *net.UDPAddr) {
 	if peerIP == nil || g.selfNet == nil || peerIP.Equal(g.selfNet.IP) {
 		return
@@ -461,13 +478,18 @@ func (g *Guest) startDirect(peerIP net.IP, pub []byte, pubAddr *net.UDPAddr) {
 		upCh:   make(chan struct{}),
 		stopCh: make(chan struct{}),
 	}
+	link.flow = stream.NewSession(directFlow{g, link})
 	g.directsMu.Lock()
 	if g.directs[key] != nil {
 		g.directsMu.Unlock()
+		link.flow.Close()
 		return
 	}
 	g.directs[key] = link
 	g.directsMu.Unlock()
+	if fn := g.directStreamFn; fn != nil {
+		go fn(peerIP.String(), link.flow)
+	}
 	go link.probeLoop(g)
 }
 
@@ -475,7 +497,29 @@ func (g *Guest) activateDirect(peerIP net.IP) {
 	l := g.directLinkFor(peerIP.String())
 	if l != nil && l.activated.CompareAndSwap(false, true) {
 		close(l.upCh)
+		if fn := g.directActivatedFn; fn != nil {
+			fn(peerIP.String())
+		}
 	}
+}
+
+// DirectSession 返回与该成员直连的端到端可靠流;未激活时为 nil(调用方回退主机流)。
+func (g *Guest) DirectSession(peerIP string) *stream.Session {
+	l := g.directLinkFor(peerIP)
+	if l == nil || !l.activated.Load() {
+		return nil
+	}
+	return l.flow
+}
+
+// SetDirectStreamHandler 注册直连会话就绪回调(桥接层据此挂接受循环)。
+func (g *Guest) SetDirectStreamHandler(fn func(peerIP string, sess *stream.Session)) {
+	g.directStreamFn = fn
+}
+
+// SetDirectActivatedHandler 注册直连激活回调(桥接层据此把既有私聊流换到直连)。
+func (g *Guest) SetDirectActivatedHandler(fn func(peerIP string)) {
+	g.directActivatedFn = fn
 }
 
 // teardownDirect 拆掉一条直连;notify 为 true 时告知主机恢复中继。
@@ -500,6 +544,9 @@ func (g *Guest) teardownDirect(peerIP net.IP, notify bool) {
 func (l *directLink) teardown() {
 	l.closeOnce.Do(func() {
 		close(l.stopCh)
+		if l.flow != nil {
+			l.flow.Close()
+		}
 	})
 }
 
@@ -539,6 +586,23 @@ func (g *Guest) handleDirectPayload(l *directLink, payload []byte, from *net.UDP
 		g.voiceMu.RUnlock()
 		if sink != nil {
 			sink(fromIP, seq, append([]byte(nil), audio...))
+		}
+		return
+	}
+	if len(payload) > 0 && payload[0] < 0x40 {
+		// 端到端可靠流帧:交给本直连的流会话(房主不在这条路径上)。
+		if l.flow != nil {
+			l.flow.Dispatch(l.peerIP, payload)
+		}
+		return
+	}
+	if fromIP, receiverIP, fid, idx, cnt, mode, chunk, ok := parseScreen(payload); ok {
+		_ = receiverIP
+		g.scrMu.RLock()
+		sink := g.scrSink
+		g.scrMu.RUnlock()
+		if sink != nil {
+			sink(fromIP.String(), fid, idx, cnt, mode, append([]byte(nil), chunk...))
 		}
 		return
 	}
@@ -853,8 +917,12 @@ func (g *Guest) SetScreenSink(fn func(fromIP string, frameID uint32, fragIdx, fr
 	g.scrSink = fn
 }
 
-// SendScreen 把一个屏幕分片发给主机(帧头标的接收方是最终观看方,由主机转交)。
+// SendScreen 把一个屏幕分片发给观看方:与观看方直连已激活时走直连,否则经主机转交。
 func (g *Guest) SendScreen(receiverIP net.IP, frameID uint32, fragIdx, fragCnt uint16, mode byte, chunk []byte) error {
+	if link := g.directLinkFor(receiverIP.String()); link != nil && link.activated.Load() {
+		_, err := g.pc.WriteToUDP(link.sess.Seal(packScreen(g.selfNet.IP, receiverIP, frameID, fragIdx, fragCnt, mode, chunk)), link.remoteAddr())
+		return err
+	}
 	if _, err := g.pc.WriteToUDP(g.sess.Seal(packScreen(g.selfNet.IP, receiverIP, frameID, fragIdx, fragCnt, mode, chunk)), g.remote); err != nil {
 		return fmt.Errorf("mesh: 发送屏幕分片失败: %w", err)
 	}
