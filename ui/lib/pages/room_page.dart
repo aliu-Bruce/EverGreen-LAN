@@ -65,6 +65,94 @@ class _RoomPageState extends State<RoomPage> {
     super.dispose();
   }
 
+  Future<void> _pickPlay(AppState app) async {
+    final path = await app.pickFile(title: app.langs.t('music.pickFile'));
+    if (path == null || !mounted) return;
+    final err = await app.playMusicFile(path);
+    if (err != null && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        content: Text(err),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 3),
+      ));
+    }
+  }
+
+  // 全局音乐条:房主开播 / 成员申请 / 待批 / 已批 / 播放中 / 聆听中 / 已结束。
+  // 音频管线目前只有 Windows 实现,其他平台不显示入口。
+  Widget _musicBar(AppState app, EgColors c) {
+    if (!Platform.isWindows) return const SizedBox.shrink();
+    final t = (String k, [Map<String, Object?>? vars]) => app.langs.t(k, vars);
+    final st = app.musicState;
+    final name = (app.musicPeerName != null && app.musicPeerName!.isNotEmpty)
+        ? app.musicPeerName!
+        : (app.musicPeerIP ?? '');
+
+    Widget bar(String text, List<Widget> actions) {
+      return EgPanel(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              EgSeat(icon: Symbols.music_note_rounded, size: 38, iconSize: 20, fill: 1),
+              const SizedBox(width: 12),
+              Expanded(child: Text(text, style: egText(c, size: 13.5, weight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
+              for (final a in actions) ...[const SizedBox(width: 8), a],
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (st == 'ended') {
+      final text = (app.musicError != null && app.musicError!.isNotEmpty) ? app.musicError! : t('music.ended');
+      return bar(text, [
+        EgButton(label: t('btn.close'), small: true, onPressed: app.clearMusicEnded),
+      ]);
+    }
+    if (st == 'requested') {
+      return bar(t('music.requestedBy', {'name': name}), [
+        EgButton(label: t('call.reject'), kind: EgBtnKind.danger, small: true, onPressed: () => app.respondMusicDJ(false)),
+        EgButton(label: t('music.approve'), kind: EgBtnKind.primary, small: true, onPressed: () => app.respondMusicDJ(true)),
+      ]);
+    }
+    if (st == 'broadcasting') {
+      return bar(t('music.broadcasting', {'title': app.musicTitle ?? ''}), [
+        EgButton(label: t('music.stop'), kind: EgBtnKind.danger, small: true, onPressed: app.stopMusic),
+      ]);
+    }
+    if (st == 'listening') {
+      return bar(t('music.listening', {'name': name}), [
+        EgButton(
+          label: app.musicMuted ? t('music.unmute') : t('music.mute'),
+          small: true,
+          onPressed: () => app.setMusicMuted(!app.musicMuted),
+        ),
+        EgButton(label: t('music.stop'), kind: EgBtnKind.danger, small: true, onPressed: app.stopMusic),
+      ]);
+    }
+    if (st == 'requesting') {
+      return bar(t('music.waitingApprove'), [
+        EgButton(label: t('music.cancelRequest'), kind: EgBtnKind.danger, small: true, onPressed: app.stopMusic),
+      ]);
+    }
+    if (st == 'approved') {
+      return bar(t('music.approved', {'name': name}), [
+        EgButton(label: t('music.cancelRequest'), small: true, onPressed: app.stopMusic),
+        EgButton(label: t('music.play'), kind: EgBtnKind.primary, small: true, onPressed: () => _pickPlay(app)),
+      ]);
+    }
+    // idle:房主直接开播,成员先申请。
+    if (app.room == RoomState.hosting) {
+      return bar(t('music.title'), [
+        EgButton(label: t('music.play'), kind: EgBtnKind.primary, small: true, onPressed: () => _pickPlay(app)),
+      ]);
+    }
+    return bar(t('music.title'), [
+      EgButton(label: t('music.requestDJ'), small: true, onPressed: app.requestMusicDJ),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppState.of(context);
@@ -231,6 +319,9 @@ class _RoomPageState extends State<RoomPage> {
           ),
         ],
 
+        Sect(title: app.langs.t('music.title')),
+        _musicBar(app, c),
+        const SizedBox(height: 28),
         Sect(title: app.langs.t('room.members'), sub: app.langs.t('room.membersOnline', {'n': '$n'})),
         _MembersTable(app: app, hosting: hosting),
 

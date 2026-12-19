@@ -145,6 +145,16 @@ class AppState extends ChangeNotifier {
   String? screenEndReason; // local / remote / rejected / failed
   String? screenError;
   Uint8List? screenFrame;
+
+  // 全局音乐:房主开播全员听;成员申请当 DJ 经房主批准后开播。
+  String musicState = 'idle'; // idle/requesting/requested/approved/broadcasting/listening/ended
+  String? musicPeerIP;
+  String? musicPeerName;
+  String? musicTitle;
+  String? musicEndReason;
+  String? musicError;
+  bool musicMuted = false;
+  bool _musicPrompting = false;
   bool _latencyRunning = false;
 
   // 入房审批(房主侧):待批准请求与开关。
@@ -1123,6 +1133,97 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // ---- 全局音乐 ----
+  bool get musicBusy => musicState != 'idle' && musicState != 'ended';
+
+  Future<String?> playMusicFile(String path) async {
+    try {
+      await bridge.request({'op': 'music-play', 'path': path});
+      return null;
+    } on IpcError catch (e) {
+      return e.message;
+    }
+  }
+
+  Future<void> requestMusicDJ() async {
+    if (!inRoom || musicBusy) return;
+    try {
+      await bridge.request({'op': 'music-request'});
+    } catch (_) {}
+  }
+
+  Future<void> respondMusicDJ(bool accept) async {
+    try {
+      await bridge.request({'op': 'music-respond', 'accept': accept});
+    } catch (_) {}
+  }
+
+  Future<void> stopMusic() async {
+    try {
+      await bridge.request({'op': 'music-stop'});
+    } catch (_) {}
+  }
+
+  Future<void> setMusicMuted(bool muted) async {
+    musicMuted = muted;
+    notifyListeners();
+    try {
+      await bridge.request({'op': 'music-mute', 'muted': muted});
+    } catch (_) {}
+  }
+
+  void clearMusicEnded() {
+    if (musicState != 'ended') return;
+    musicState = 'idle';
+    musicPeerIP = null;
+    musicPeerName = null;
+    musicTitle = null;
+    musicEndReason = null;
+    musicError = null;
+    notifyListeners();
+  }
+
+  void applyMusicState(Map<String, dynamic> msg) {
+    final state = (msg['state'] as String?) ?? '';
+    if (state.isEmpty) return;
+    musicState = state;
+    final peer = (msg['peer'] as String?) ?? '';
+    if (peer.isNotEmpty) musicPeerIP = peer;
+    final pname = (msg['peerName'] as String?) ?? '';
+    if (pname.isNotEmpty) musicPeerName = pname;
+    final title = (msg['title'] as String?) ?? '';
+    if (title.isNotEmpty) musicTitle = title;
+    if (state == 'ended') {
+      musicEndReason = (msg['reason'] as String?) ?? '';
+      musicError = (msg['error'] as String?) ?? '';
+    }
+    if (state == 'idle') {
+      musicPeerIP = null;
+      musicPeerName = null;
+      musicTitle = null;
+      musicEndReason = null;
+      musicError = null;
+    }
+    if (state == 'approved') {
+      // 房主刚批:立刻让 DJ 选文件开播(只能触发一次)。
+      unawaited(_promptDJFile());
+    }
+  }
+
+  Future<void> _promptDJFile() async {
+    if (_musicPrompting) return;
+    _musicPrompting = true;
+    try {
+      final path = await pickFile(title: langs.t('music.pickFile'));
+      _musicPrompting = false;
+      if (path != null && musicState == 'approved') {
+        await playMusicFile(path);
+      }
+    } catch (_) {
+      _musicPrompting = false;
+    }
+  }
+
   // ---- 入房审批(房主侧) ----
   Future<void> refreshApprovals() async {
     if (room != RoomState.hosting) return;
@@ -1570,6 +1671,8 @@ class AppState extends ChangeNotifier {
           applyScreenState(msg);
         } else if (name == 'screen-frame') {
           applyScreenFrame(msg);
+        } else if (name == 'music-state') {
+          applyMusicState(msg);
         } else if (name == 'roster') {
           roster = ((msg['list'] as List<dynamic>?) ?? []).cast<Map<String, dynamic>>();
         } else if (name == 'join-request') {
@@ -1676,6 +1779,13 @@ class AppState extends ChangeNotifier {
       screenEndReason = null;
       screenError = null;
       screenFrame = null;
+      musicState = 'idle';
+      musicPeerIP = null;
+      musicPeerName = null;
+      musicTitle = null;
+      musicEndReason = null;
+      musicError = null;
+      musicMuted = false;
       joinLog = [];
       joinError = null;
       discovered = [];
