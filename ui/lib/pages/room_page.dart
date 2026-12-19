@@ -687,6 +687,13 @@ class _MembersTable extends StatelessWidget {
   final bool hosting;
   const _MembersTable({required this.app, required this.hosting});
 
+  Widget _linkCell(EgColors c, String Function(String) t, bool direct) {
+    return Text(
+      direct ? t('link.direct') : t('link.relay'),
+      style: egMono(c, size: 12.5, color: direct ? c.acc : c.muted),
+    );
+  }
+
   static String _fmtBytes(int n) {
     if (n < 1024) return '$n B';
     if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
@@ -872,7 +879,7 @@ class _MembersTable extends StatelessWidget {
         rows.add([
           Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(ip.isEmpty ? '—' : ip, style: egMono(c, size: 12.5, color: c.muted)),
-          Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
+          _linkCell(c, t, m['direct'] == true),
           _latencyCell(c, app.latencies[ip], hist: app.latencyHistory[ip] ?? const [],
               tx: (m['tx'] as num?)?.toInt() ?? 0, rx: (m['rx'] as num?)?.toInt() ?? 0),
           _opsCell(c, ip, muted: m['muted'] == true),
@@ -888,7 +895,7 @@ class _MembersTable extends StatelessWidget {
           rows.add([
             Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
             Text(ip, style: egMono(c, size: 12.5, color: c.muted)),
-            Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
+            _linkCell(c, t, r['direct'] == true),
             _latencyCell(c, app.latencies[ip], hist: app.latencyHistory[ip] ?? const []),
             _opsCell(c, ip, muted: r['muted'] == true),
           ]);
@@ -904,7 +911,7 @@ class _MembersTable extends StatelessWidget {
         rows.add([
           Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.accDim, iconColor: c.acc, fill: 1), const SizedBox(width: 10), Flexible(child: Text(app.hostName ?? '—', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(app.hostAddr, style: egMono(c, size: 12.5, color: c.muted)),
-          Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
+          _linkCell(c, t, hostInfo?['direct'] != false),
           _latencyCell(c, app.latencies[app.hostAddr], hist: app.latencyHistory[app.hostAddr] ?? const [],
               tx: (hostInfo?['tx'] as num?)?.toInt() ?? 0, rx: (hostInfo?['rx'] as num?)?.toInt() ?? 0),
           _opsCell(c, app.hostAddr, muted: false),
