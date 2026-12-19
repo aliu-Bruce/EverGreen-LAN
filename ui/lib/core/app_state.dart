@@ -165,6 +165,7 @@ class AppState extends ChangeNotifier {
   bool voiceChannel = false;
   Set<String> voiceMembers = {};
   Set<String> speakingIPs = {};
+  Map<String, double> voiceLevels = {}; // 成员 IP → 归一化电平(0~1,说话亮度/波形条用)
 
   // 延迟历史( sparkline 用,最近 30 次成功测量的毫秒值)。
   Map<String, List<int>> latencyHistory = {};
@@ -1285,6 +1286,7 @@ class AppState extends ChangeNotifier {
         'outDev': prefs.audioOutId,
       }, timeout: const Duration(seconds: 10));
       voiceChannel = join;
+      if (join) callMuted = false; // 核心每次入频道都重置未静音,本地标记同步
       final list = ack['members'];
       if (list is List) {
         voiceMembers = list.map((e) => e.toString()).toSet();
@@ -1295,12 +1297,31 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshSpeaking() async {
-    if (!voiceChannel) return;
+    if (!voiceChannel && !inCall) return;
     try {
       final ack = await bridge.request({'op': 'voice-speaking'}, timeout: const Duration(seconds: 3));
       final next = ((ack['speaking'] as List<dynamic>?) ?? []).map((e) => e.toString()).toSet();
-      if (next.length != speakingIPs.length || !next.containsAll(speakingIPs)) {
+      final rawLevels = ack['levels'];
+      final nextLevels = <String, double>{};
+      if (rawLevels is Map) {
+        rawLevels.forEach((k, v) {
+          if (v is num) nextLevels[k.toString()] = (v.toDouble() * 2.2).clamp(0.0, 1.0);
+        });
+      }
+      var changed = next.length != speakingIPs.length || !next.containsAll(speakingIPs);
+      if (!changed && nextLevels.length == voiceLevels.length) {
+        for (final e in nextLevels.entries) {
+          if (((voiceLevels[e.key] ?? 0) - e.value).abs() > 0.04) {
+            changed = true;
+            break;
+          }
+        }
+      } else if (nextLevels.length != voiceLevels.length) {
+        changed = true;
+      }
+      if (changed) {
         speakingIPs = next;
+        voiceLevels = nextLevels;
         notifyListeners();
       }
     } catch (_) {}
@@ -1699,6 +1720,7 @@ class AppState extends ChangeNotifier {
             voiceChannel = false;
             voiceMembers = {};
             speakingIPs = {};
+            voiceLevels = {};
           }
         } else if (name == 'chat-recall') {
           applyChatRecall((msg['id'] as String?) ?? '', (msg['from'] as String?) ?? '');
@@ -1762,6 +1784,7 @@ class AppState extends ChangeNotifier {
       voiceChannel = false;
       voiceMembers = {};
       speakingIPs = {};
+      voiceLevels = {};
       latencyHistory = {};
       _historyRoomKey = null;
       roster = [];

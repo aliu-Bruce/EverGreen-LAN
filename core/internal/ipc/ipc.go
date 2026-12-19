@@ -2625,13 +2625,15 @@ func (b *Bridge) opVoiceChannel(req request) {
 	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "channel", "members": members})
 }
 
-// opVoiceSpeaking 回报最近有发声的对端列表(说话指示轮询)。
+// opVoiceSpeaking 回报最近有发声的对端列表与各自电平(说话指示轮询)。
 func (b *Bridge) opVoiceSpeaking(req request) {
 	speaking := []string{}
+	levels := map[string]float64{}
 	if b.voice != nil {
 		speaking = b.voice.Speaking()
+		levels = b.voice.Levels()
 	}
-	b.send(map[string]any{"type": "ok", "id": req.ID, "speaking": speaking})
+	b.send(map[string]any{"type": "ok", "id": req.ID, "speaking": speaking, "levels": levels})
 }
 
 // opAudioDevices 列出系统录音/放音设备。

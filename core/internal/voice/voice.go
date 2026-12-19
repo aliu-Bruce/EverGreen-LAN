@@ -7,6 +7,7 @@ package voice
 
 import (
 	"errors"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ type Manager struct {
 	jb        *jitterBuffer
 	seq       uint16
 	lastHeard map[string]time.Time
+	levels    map[string]float64 // 对端 IP → 最近帧的平滑 RMS 电平(0~1,供波形/亮度指示)
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -40,7 +42,7 @@ type Manager struct {
 
 // New 构造语音管理器;sendFn 把编码好的帧经 mesh 发出(序号由本包维护)。
 func New(sendFn func(seq uint16, audio []byte) error) *Manager {
-	return &Manager{sendFn: sendFn, peers: map[string]bool{}, lastHeard: map[string]time.Time{}}
+	return &Manager{sendFn: sendFn, peers: map[string]bool{}, lastHeard: map[string]time.Time{}, levels: map[string]float64{}}
 }
 
 // newPcmDevice 打开系统默认设备(供冒烟测试与无选择场景)。
@@ -93,6 +95,7 @@ func (m *Manager) startWith(peers []string, inID, outID int) error {
 	m.jb = newJitterBuffer()
 	m.peers = peerSet(peers)
 	m.lastHeard = map[string]time.Time{}
+	m.levels = map[string]float64{}
 	m.muted = false
 	m.seq = 0
 	m.active = true
@@ -128,12 +131,47 @@ func (m *Manager) Play(fromIP string, seq uint16, audio []byte) {
 	if m.lastHeard == nil {
 		m.lastHeard = map[string]time.Time{}
 	}
+	if m.levels == nil {
+		m.levels = map[string]float64{}
+	}
 	m.lastHeard[fromIP] = time.Now()
+	// 电平指示:按本帧 PCM 算 RMS 再指数平滑(界面波形/亮度用)。
+	if pcm := DecodeFrame(audio); len(pcm) >= 2 {
+		var sum float64
+		n := len(pcm) / 2
+		for i := 0; i < n; i++ {
+			v := float64(int16(uint16(pcm[i*2])|uint16(pcm[i*2+1])<<8)) / 32768
+			sum += v * v
+		}
+		if n > 0 {
+			rms := math.Sqrt(sum / float64(n))
+			if old, ok := m.levels[fromIP]; ok {
+				rms = 0.55*old + 0.45*rms
+			}
+			m.levels[fromIP] = rms
+		}
+	}
 	jb := m.jb
 	m.mu.Unlock()
 	if jb != nil {
 		jb.Push(seq, audio)
 	}
+}
+
+// Levels 返回最近 400ms 内有帧到达的对端的平滑 RMS 电平(0~1 归一化在界面侧做)。
+func (m *Manager) Levels() map[string]float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	out := map[string]float64{}
+	for ip, t := range m.lastHeard {
+		if now.Sub(t) < 400*time.Millisecond {
+			if lv, ok := m.levels[ip]; ok && lv > 0.005 {
+				out[ip] = lv
+			}
+		}
+	}
+	return out
 }
 
 // Speaking 返回最近 400ms 内有语音帧到达的对端 IP 列表(供说话指示)。
@@ -168,6 +206,7 @@ func (m *Manager) Stop() {
 	m.active = false
 	m.peers = map[string]bool{}
 	m.lastHeard = map[string]time.Time{}
+	m.levels = map[string]float64{}
 	close(m.stopCh)
 	dev := m.dev
 	m.dev = nil

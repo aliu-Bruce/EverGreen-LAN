@@ -877,7 +877,7 @@ class _MembersTable extends StatelessWidget {
       for (final m in app.members) {
         final ip = (m['ip'] as String?) ?? '';
         rows.add([
-          Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
+          Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: (app.voiceLevels[ip] ?? 0) > 0.05 ? c.acc : c.muted, fill: app.voiceLevels[ip] ?? 0), const SizedBox(width: 10), Flexible(child: Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(ip.isEmpty ? '—' : ip, style: egMono(c, size: 12.5, color: c.muted)),
           _linkCell(c, t, m['direct'] == true),
           _latencyCell(c, app.latencies[ip], hist: app.latencyHistory[ip] ?? const [],
@@ -893,7 +893,7 @@ class _MembersTable extends StatelessWidget {
         for (final r in others) {
           final ip = (r['ip'] as String?) ?? '';
           rows.add([
-            Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
+            Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: (app.voiceLevels[ip] ?? 0) > 0.05 ? c.acc : c.muted, fill: app.voiceLevels[ip] ?? 0), const SizedBox(width: 10), Flexible(child: Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
             Text(ip, style: egMono(c, size: 12.5, color: c.muted)),
             _linkCell(c, t, r['direct'] == true),
             _latencyCell(c, app.latencies[ip], hist: app.latencyHistory[ip] ?? const []),

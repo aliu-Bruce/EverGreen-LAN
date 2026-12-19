@@ -68,7 +68,7 @@ const (
 	streamChangeHR  = 0xC00D6D61
 )
 
-// mfCall 调用 COM vtable 方法(ole32 CoTaskMemFree 等同理);vet unsafeptr 对此固有形态误报。
+// mfCall 调用 COM vtable 方法(ole32 CoTaskMemFree 等同理);vet unsafeptr 对此固有形态误报,勿改。
 func mfCall(obj uintptr, idx int, args ...uintptr) uintptr {
 	vt := *(*unsafe.Pointer)(unsafe.Pointer(obj))
 	fn := *(*uintptr)(unsafe.Add(vt, uintptr(idx)*8))

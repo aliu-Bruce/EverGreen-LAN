@@ -279,13 +279,22 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             Row(
               children: [
-                EgSeat(
-                  icon: Symbols.mic_rounded,
-                  size: 38,
-                  iconSize: 20,
-                  seatColor: inChan ? c.accDim : c.panel2,
-                  iconColor: inChan ? c.acc : c.muted,
-                  fill: inChan ? 1 : 0,
+                Tooltip(
+                  message: inChan ? (app.callMuted ? t('call.unmute') : t('call.mute')) : t('call.channel'),
+                  child: MouseRegion(
+                    cursor: inChan ? SystemMouseCursors.click : MouseCursor.defer,
+                    child: GestureDetector(
+                      onTap: inChan ? () => app.setCallMuted(!app.callMuted) : null,
+                      child: EgSeat(
+                        icon: (inChan && app.callMuted) ? Symbols.mic_off_rounded : Symbols.mic_rounded,
+                        size: 38,
+                        iconSize: 20,
+                        seatColor: (inChan && app.callMuted) ? c.badDim : (inChan ? c.accDim : c.panel2),
+                        iconColor: (inChan && app.callMuted) ? c.bad : (inChan ? c.acc : c.muted),
+                        fill: inChan && !app.callMuted ? 1 : 0,
+                      ),
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -330,7 +339,33 @@ class _ChatPageState extends State<ChatPage> {
                             ),
                           ),
                           const SizedBox(width: 5),
-                          Text(app.peerLabel(ip), style: egText(c, size: 11.5, color: c.muted)),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(app.peerLabel(ip), style: egText(c, size: 11.5, color: c.muted)),
+                              const SizedBox(height: 3),
+                              SizedBox(
+                                width: 44,
+                                height: 3,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(99),
+                                  child: Stack(
+                                    children: [
+                                      Positioned.fill(child: ColoredBox(color: c.line2.withValues(alpha: 0.5))),
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: FractionallySizedBox(
+                                          widthFactor: (app.voiceLevels[ip] ?? 0).clamp(0.0, 1.0),
+                                          child: ColoredBox(color: app.speakingIPs.contains(ip) ? c.acc : c.faint),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
