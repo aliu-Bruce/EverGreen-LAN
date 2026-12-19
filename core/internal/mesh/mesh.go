@@ -533,6 +533,15 @@ func (g *Guest) handleDirectPayload(l *directLink, payload []byte, from *net.UDP
 		_, _ = g.pc.WriteToUDP(l.sess.Seal(packPing(dirPongMagic, nonce, nil)), from)
 		return
 	}
+	if fromIP, seq, audio, ok := parseVoice(payload); ok {
+		g.voiceMu.RLock()
+		sink := g.voiceSink
+		g.voiceMu.RUnlock()
+		if sink != nil {
+			sink(fromIP, seq, append([]byte(nil), audio...))
+		}
+		return
+	}
 	if len(payload) > 0 && payload[0]>>4 == 4 {
 		g.inBytes.Add(int64(len(payload)))
 		select {
@@ -865,6 +874,16 @@ func (g *Guest) SendMusic(pts int64, seq uint32, au []byte) error {
 		return fmt.Errorf("mesh: 发送音乐失败: %w", err)
 	}
 	return nil
+}
+
+// SendVoiceTo 把一帧语音发给指定成员:与对端直连已激活时走直连 socket,
+// 否则回退经主机中继(主机按通话配对/频道名单转发)。
+func (g *Guest) SendVoiceTo(peerIP string, seq uint16, audio []byte) error {
+	if link := g.directLinkFor(peerIP); link != nil && link.activated.Load() {
+		_, err := g.pc.WriteToUDP(link.sess.Seal(packVoice(g.selfNet.IP, seq, audio)), link.remoteAddr())
+		return err
+	}
+	return g.SendVoice(seq, audio)
 }
 
 // SendVoice 把一帧语音发给主机(直连主机或经主机转给通话对方)。
@@ -1994,6 +2013,9 @@ func (h *Host) handleVoice(from *member, seq uint16, audio []byte) {
 		}
 		h.mu.RUnlock()
 		for _, t := range targets {
+			if h.isDirectPair(from.ip, t.ip) {
+				continue // 已直连:发送方直发了,中继会造成重复帧
+			}
 			h.rawSend(t, packVoice(from.ip, seq, audio))
 		}
 		return
@@ -2010,7 +2032,7 @@ func (h *Host) handleVoice(from *member, seq uint16, audio []byte) {
 	h.mu.RLock()
 	target := h.byIP[partner]
 	h.mu.RUnlock()
-	if target != nil {
+	if target != nil && !h.isDirectPair(from.ip, target.ip) {
 		h.rawSend(target, packVoice(from.ip, seq, audio))
 	}
 }

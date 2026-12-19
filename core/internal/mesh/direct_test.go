@@ -90,6 +90,36 @@ func TestDirectGuestToGuest(t *testing.T) {
 		t.Fatal("direct packet not delivered in 5s")
 	}
 
+	// 语音直发:对方 sink 应收到,且主机 sink 不应收到(已绕开中继)。
+	type voiceHit struct {
+		from string
+		seq  uint16
+	}
+	vch := make(chan voiceHit, 4)
+	g2.SetVoiceSink(func(fromIP string, seq uint16, audio []byte) {
+		vch <- voiceHit{fromIP, seq}
+	})
+	hostVoice := make(chan struct{}, 4)
+	host.SetVoiceSink(func(fromIP string, seq uint16, audio []byte) {
+		hostVoice <- struct{}{}
+	})
+	if err := g1.SendVoiceTo(ip2.String(), 7, []byte{1, 2, 3}); err != nil {
+		t.Fatalf("g1 SendVoiceTo: %v", err)
+	}
+	select {
+	case hit := <-vch:
+		if hit.from != ip1.String() || hit.seq != 7 {
+			t.Fatalf("voice hit mismatch: %+v", hit)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("direct voice not delivered in 5s")
+	}
+	select {
+	case <-hostVoice:
+		t.Fatal("host unexpectedly received direct voice frame")
+	case <-time.After(300 * time.Millisecond):
+	}
+
 	// 发往主机的普通单播仍经主机到达本机协议栈队列。
 	pkt2 := make([]byte, 20+5)
 	pkt2[0] = 0x45

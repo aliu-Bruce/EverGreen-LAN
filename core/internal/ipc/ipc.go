@@ -1432,7 +1432,37 @@ func (b *Bridge) sendVoiceFrame(seq uint16, audio []byte) error {
 		return host.SendVoiceTo(peer, seq, audio)
 	}
 	if guest != nil {
-		return guest.SendVoice(seq, audio)
+		b.vcMu.Lock()
+		inChannel := b.voiceChannel
+		var members []string
+		if inChannel {
+			members = b.vcMemberListLocked()
+		}
+		b.vcMu.Unlock()
+		if inChannel {
+			// 先给主机一份(聆听 + 中继给无直连成员),再向有直连的成员直发;
+			// 主机侧会跳过已直连成员的转发,不会重复。
+			if err := guest.SendVoice(seq, audio); err != nil {
+				return err
+			}
+			b.mu.Lock()
+			selfIP := b.selfIPLocked()
+			b.mu.Unlock()
+			hostIP := guest.HostIP().String()
+			for _, ip := range members {
+				if ip == selfIP || ip == hostIP {
+					continue
+				}
+				if guest.HasDirect(ip) {
+					_ = guest.SendVoiceTo(ip, seq, audio)
+				}
+			}
+			return nil
+		}
+		if peer == "" {
+			return errors.New("voice: 无通话对端")
+		}
+		return guest.SendVoiceTo(peer, seq, audio)
 	}
 	return errors.New("voice: 未接入房间")
 }
