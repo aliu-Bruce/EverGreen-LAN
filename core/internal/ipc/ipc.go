@@ -174,10 +174,16 @@ type Bridge struct {
 	scrPeerName string
 	scrStop     chan struct{} // 分享端采集循环停止信号
 	// 观看端分片重组(scrMu 守护):未集齐的帧在新帧到达时直接丢弃。
-	scrFragID  uint32
-	scrFragCnt int
-	scrFrags   map[uint16][]byte
-	scrDoneID  uint32
+	scrFragID   uint32
+	scrFragCnt  int
+	scrFrags    map[uint16][]byte
+	scrDoneID   uint32
+	scrFragMode byte
+	scrEnc      *screencap.H264Encoder // 分享端硬件编码器(scrMu 守护引用)
+	decMu       sync.Mutex
+	scrDec      *screencap.H264Decoder
+	decFailed   bool
+	lastKF      time.Time // 上次向分享端请求关键帧的时刻(decMu 守护)
 
 	// 语音发送路由快照:采集协程只读这里,避免与持 b.mu 的拆房路径互等。
 	routeMu    sync.Mutex
@@ -1323,6 +1329,14 @@ func (b *Bridge) handleCallSignal(sig chat.CallSignal) {
 		if ok {
 			b.resetScreen("rejected", false, "")
 		}
+	case "screen-reqkf":
+		b.scrMu.Lock()
+		enc := b.scrEnc
+		sharing := b.scrPhase == "sharing"
+		b.scrMu.Unlock()
+		if sharing && enc != nil {
+			enc.ForceKeyFrame()
+		}
 	case "screen-stop":
 		b.scrMu.Lock()
 		active := b.scrPhase == "sharing" || b.scrPhase == "viewing" || b.scrPhase == "connecting"
@@ -1529,9 +1543,9 @@ func (b *Bridge) opCallRespond(req request) {
 }
 
 // ---- 屏幕查看(只读) ----
-// 信令走 chat 的 call 通道(screen-* 动作,复用禁言过滤);图像帧后走
-// 一条专用可靠流:握手行之后是「4 字节大端长度 + JPEG」重复帧。
-// 只有 Windows 有采集实现,其余平台 startSharing 会明确失败收尾。
+// 信令走 chat 的 call 通道(screen-* 动作,复用禁言过滤);画面走专用不可靠
+// 数据报分片:优先硬件 H.264(mode=1),回退 JPEG(mode=0),观看端解码后上屏。
+// 采集只有 Windows 有实现,其余平台发起共享会明确失败收尾。
 
 func (b *Bridge) emitScreenState(phase, reason, peer, name string) {
 	fields := map[string]any{
@@ -1549,6 +1563,8 @@ func (b *Bridge) resetScreen(reason string, notify bool, errText string) {
 		return
 	}
 	peer, name := b.scrPeerIP, b.scrPeerName
+	enc := b.scrEnc
+	b.scrEnc = nil
 	if b.scrStop != nil {
 		close(b.scrStop)
 		b.scrStop = nil
@@ -1557,6 +1573,17 @@ func (b *Bridge) resetScreen(reason string, notify bool, errText string) {
 	b.scrPeerIP = ""
 	b.scrPeerName = ""
 	b.scrMu.Unlock()
+	if enc != nil {
+		enc.Close()
+	}
+	b.decMu.Lock()
+	dec := b.scrDec
+	b.scrDec = nil
+	b.decFailed = false
+	b.decMu.Unlock()
+	if dec != nil {
+		dec.Close()
+	}
 	if notify && peer != "" {
 		b.sendCallSignal(peer, "screen-stop")
 	}
@@ -1661,7 +1688,7 @@ func (b *Bridge) currentFlow() *stream.Session {
 	return nil
 }
 
-// startSharing 在收到对方同意后启动采集流水线(采集协程 + 发送协程,中间只留最新帧)。
+// startSharing 在收到对方同意后启动采集发送循环:优先硬件 H.264,失败回退 JPEG。
 func (b *Bridge) startSharing(peerIP string) {
 	defer func() {
 		if recover() != nil {
@@ -1685,8 +1712,8 @@ func (b *Bridge) startSharing(peerIP string) {
 // screenChunkSize 单个屏幕分片的负载上限(每片独立封包,留足路径 MTU 余量)。
 const screenChunkSize = 1200
 
-// shareLoop 采集线程约 30fps 产帧(编慢了就降档分辨率/质量,快了再升回),
-// 发送线程只发最新帧:积压宁可丢帧也不要越拖越晚(视频通话的取舍)。
+// shareLoop 采集→编码→分片发送同一协程串行:硬件编码每帧只要一两毫秒,
+// 瓶颈在采集本身;发不出去的代码路径不存在(数据报不阻塞),慢了就降帧率档。
 func (b *Bridge) shareLoop(peerIP string, stop <-chan struct{}) {
 	defer func() { _ = recover() }()
 	receiver := net.ParseIP(peerIP).To4()
@@ -1697,101 +1724,138 @@ func (b *Bridge) shareLoop(peerIP string, stop <-chan struct{}) {
 	b.mu.Lock()
 	host, guest := b.host, b.guest
 	b.mu.Unlock()
-	sendChunk := func(frameID uint32, idx, cnt uint16, chunk []byte) error {
+	sendChunk := func(frameID uint32, idx, cnt uint16, mode byte, chunk []byte) error {
 		if host != nil {
-			return host.SendScreen(receiver, frameID, idx, cnt, chunk)
+			return host.SendScreen(receiver, frameID, idx, cnt, mode, chunk)
 		}
 		if guest != nil {
-			return guest.SendScreen(receiver, frameID, idx, cnt, chunk)
+			return guest.SendScreen(receiver, frameID, idx, cnt, mode, chunk)
 		}
 		return fmt.Errorf("不在房间中")
 	}
-
-	type capResult struct{ jpg []byte }
-	frames := make(chan capResult, 1)
-	go func() {
-		defer func() { _ = recover() }()
-		widths := []int{1280, 1152, 960, 854}
-		quals := []int{55, 48, 40, 32}
-		lvl := 0
-		fastStreak := 0
-		ticker := time.NewTicker(33 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
+	sendPayload := func(frameID uint32, mode byte, payload []byte) error {
+		cnt := (len(payload) + screenChunkSize - 1) / screenChunkSize
+		if cnt < 1 || cnt > 65535 {
+			return fmt.Errorf("数据帧过大")
+		}
+		for i := 0; i < cnt; i++ {
+			lo := i * screenChunkSize
+			hi := lo + screenChunkSize
+			if hi > len(payload) {
+				hi = len(payload)
 			}
-			start := time.Now()
-			jpg, err := screencap.CaptureJPEG(widths[lvl], quals[lvl])
-			dur := time.Since(start)
-			if err != nil {
-				b.resetScreen("failed", true, err.Error())
-				return
-			}
-			// 自适应:持续超预算降档,持续宽裕且已降档则逐级升回。
-			if dur > 45*time.Millisecond && lvl < len(widths)-1 {
-				lvl++
-				fastStreak = 0
-			} else if dur < 25*time.Millisecond {
-				fastStreak++
-				if fastStreak >= 90 && lvl > 0 {
-					lvl--
-					fastStreak = 0
-				}
-			} else {
-				fastStreak = 0
-			}
-			select {
-			case frames <- capResult{jpg}:
-			default:
-				// 发送跟不上:丢掉排队最旧帧,永远只发最新画面。
-				select {
-				case <-frames:
-				default:
-				}
-				select {
-				case frames <- capResult{jpg}:
-				default:
-				}
+			if err := sendChunk(frameID, uint16(i), uint16(cnt), mode, payload[lo:hi]); err != nil {
+				return err
 			}
 		}
-	}()
+		return nil
+	}
+
+	// 先探一帧拿尺寸并尝试建硬件编码器;建不起就回退 JPEG(老路径)。
+	var enc *screencap.H264Encoder
+	encW, encH := 0, 0
+	if _, _, _, w0, h0, err0 := screencap.CaptureIYUV(1280); err0 == nil {
+		encW, encH = w0, h0
+		bitrate := w0 * h0 * 60 * 12 / 100
+		if bitrate < 1_500_000 {
+			bitrate = 1_500_000
+		}
+		if bitrate > 12_000_000 {
+			bitrate = 12_000_000
+		}
+		if e2, err2 := screencap.NewH264Encoder(w0, h0, 60, bitrate); err2 == nil {
+			enc = e2
+			b.scrMu.Lock()
+			if b.scrPhase == "sharing" {
+				b.scrEnc = enc
+			}
+			b.scrMu.Unlock()
+		}
+	}
+
+	interval := 33 * time.Millisecond // JPEG 回退档约 30fps
+	if enc != nil {
+		interval = 16 * time.Millisecond // 硬件编码档冲 60fps 上限,编不动由 ticker 自动跳帧
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	// JPEG 回退档的自适应参数(硬件编码档不使用)。
+	widths := []int{1280, 1152, 960, 854}
+	quals := []int{55, 48, 40, 32}
+	lvl := 0
+	fastStreak := 0
 
 	var frameID uint32
 	for {
 		select {
 		case <-stop:
 			return
-		case fr := <-frames:
-			frameID++
-			cnt := (len(fr.jpg) + screenChunkSize - 1) / screenChunkSize
-			if cnt < 1 || cnt > 65535 {
-				continue
-			}
-			failed := false
-			for i := 0; i < cnt; i++ {
-				lo := i * screenChunkSize
-				hi := lo + screenChunkSize
-				if hi > len(fr.jpg) {
-					hi = len(fr.jpg)
-				}
-				if err := sendChunk(frameID, uint16(i), uint16(cnt), fr.jpg[lo:hi]); err != nil {
-					b.resetScreen("failed", false, "")
-					failed = true
-					break
-				}
-			}
-			if failed {
+		case <-ticker.C:
+		}
+		if enc != nil {
+			y, u, v, w, h, err := screencap.CaptureIYUV(1280)
+			if err != nil {
+				b.resetScreen("failed", true, err.Error())
 				return
 			}
+			if w != encW || h != encH {
+				// 分辨率变了(换屏/改缩放):关掉旧编码器,本会话余下时间走 JPEG 回退,
+				// 观看端收到关键帧断档后会由下一关键帧恢复(JPEG 帧不依赖前帧)。
+				enc.Close()
+				b.scrMu.Lock()
+				if b.scrEnc == enc {
+					b.scrEnc = nil
+				}
+				b.scrMu.Unlock()
+				enc = nil
+				continue
+			}
+			aus, err := enc.Encode(y, u, v)
+			if err != nil {
+				b.resetScreen("failed", true, err.Error())
+				return
+			}
+			for _, au := range aus {
+				frameID++
+				if err := sendPayload(frameID, 1, au); err != nil {
+					b.resetScreen("failed", false, "")
+					return
+				}
+			}
+			continue
+		}
+		// JPEG 回退。
+		start := time.Now()
+		jpg, err := screencap.CaptureJPEG(widths[lvl], quals[lvl])
+		dur := time.Since(start)
+		if err != nil {
+			b.resetScreen("failed", true, err.Error())
+			return
+		}
+		if dur > 45*time.Millisecond && lvl < len(widths)-1 {
+			lvl++
+			fastStreak = 0
+		} else if dur < 25*time.Millisecond {
+			fastStreak++
+			if fastStreak >= 90 && lvl > 0 {
+				lvl--
+				fastStreak = 0
+			}
+		} else {
+			fastStreak = 0
+		}
+		frameID++
+		if err := sendPayload(frameID, 0, jpg); err != nil {
+			b.resetScreen("failed", false, "")
+			return
 		}
 	}
 }
 
 // onScreenChunk 是观看端分片重组入口:集齐一帧才上屏,新帧到达即弃未齐旧帧。
-func (b *Bridge) onScreenChunk(fromIP string, frameID uint32, fragIdx, fragCnt int, chunk []byte) {
+// mode 0 = JPEG 整帧;mode 1 = H.264 访问单元,解码后转 JPEG 上屏。
+func (b *Bridge) onScreenChunk(fromIP string, frameID uint32, fragIdx, fragCnt int, mode byte, chunk []byte) {
 	defer func() { _ = recover() }()
 	b.scrMu.Lock()
 	if b.scrPhase != "incoming" && b.scrPhase != "connecting" && b.scrPhase != "viewing" {
@@ -1809,9 +1873,10 @@ func (b *Bridge) onScreenChunk(fromIP string, frameID uint32, fragIdx, fragCnt i
 	if frameID != b.scrFragID {
 		b.scrFragID = frameID
 		b.scrFragCnt = fragCnt
+		b.scrFragMode = mode
 		b.scrFrags = map[uint16][]byte{}
 	}
-	if fragCnt != b.scrFragCnt || fragIdx < 0 || fragIdx >= fragCnt {
+	if fragCnt != b.scrFragCnt || fragIdx < 0 || fragIdx >= fragCnt || mode != b.scrFragMode {
 		b.scrMu.Unlock()
 		return
 	}
@@ -1827,6 +1892,7 @@ func (b *Bridge) onScreenChunk(fromIP string, frameID uint32, fragIdx, fragCnt i
 	b.scrDoneID = frameID
 	b.scrFrags = nil
 	b.scrFragID = 0
+	assembledMode := mode
 	prev := b.scrPhase
 	b.scrPhase = "viewing"
 	peer, name := b.scrPeerIP, b.scrPeerName
@@ -1839,9 +1905,48 @@ func (b *Bridge) onScreenChunk(fromIP string, frameID uint32, fragIdx, fragCnt i
 	for _, part := range parts {
 		joined = append(joined, part...)
 	}
+	if assembledMode == 0 {
+		b.emitScreenFrame(peer, joined)
+		return
+	}
+	// H.264:解码后逐帧转 JPEG 上屏;解码失败或长时间无画面则要关键帧自愈。
+	b.decMu.Lock()
+	if b.decFailed {
+		b.decMu.Unlock()
+		return
+	}
+	if b.scrDec == nil {
+		dec, err := screencap.NewH264Decoder()
+		if err != nil {
+			b.decFailed = true
+			b.decMu.Unlock()
+			b.resetScreen("failed", true, err.Error())
+			return
+		}
+		b.scrDec = dec
+	}
+	frames, err := b.scrDec.Decode(joined)
+	needKF := err != nil || len(frames) == 0
+	if needKF && time.Since(b.lastKF) > 3*time.Second {
+		b.lastKF = time.Now()
+		go b.sendCallSignal(peer, "screen-reqkf")
+	}
+	b.decMu.Unlock()
+	if err != nil {
+		return
+	}
+	for _, fr := range frames {
+		jpg, jerr := fr.ToJPEG(70)
+		if jerr == nil {
+			b.emitScreenFrame(peer, jpg)
+		}
+	}
+}
+
+func (b *Bridge) emitScreenFrame(peer string, jpegBytes []byte) {
 	b.send(map[string]any{
 		"type": "event", "name": "screen-frame", "from": peer,
-		"data": base64.StdEncoding.EncodeToString(joined),
+		"data": base64.StdEncoding.EncodeToString(jpegBytes),
 	})
 }
 

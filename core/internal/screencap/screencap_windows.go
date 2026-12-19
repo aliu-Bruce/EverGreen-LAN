@@ -5,7 +5,6 @@ package screencap
 import (
 	"bytes"
 	"fmt"
-	"image"
 	"image/jpeg"
 	"syscall"
 	"unsafe"
@@ -56,43 +55,39 @@ type bitmapInfo struct {
 	Colors [1]uint32
 }
 
-// captureJPEG 经 GDI 把主屏幕直接缩放到目标宽度拷到位图,再编码 JPEG。
-// 在驱动里缩放(StretchBlt)而不是先全分辨率落地再用 Go 缩:全分辨率位图本身
-// 在 2560×1440 上就有 14MB,逐像素搬运是先前 50ms/帧的主要来源。
-func captureJPEG(maxWidth, quality int) ([]byte, error) {
-	if quality <= 0 || quality > 100 {
-		quality = 55
-	}
-	dc, _, _ := procGetDC.Call(0)
-	if dc == 0 {
-		return nil, fmt.Errorf("screencap: 获取屏幕 DC 失败")
-	}
-	defer procReleaseDC.Call(0, dc)
-
+func screenSize() (int, int, error) {
 	wr, _, _ := procGetSystemMetrics.Call(smCXScreen)
 	hr, _, _ := procGetSystemMetrics.Call(smCYScreen)
 	w, h := int(wr), int(hr)
 	if w <= 0 || h <= 0 {
-		return nil, fmt.Errorf("screencap: 屏幕尺寸异常 %d×%d", w, h)
+		return 0, 0, fmt.Errorf("screencap: 屏幕尺寸异常 %d×%d", w, h)
 	}
-	tw, th := w, h
-	if maxWidth > 0 && w > maxWidth {
-		tw = maxWidth
-		th = h * maxWidth / w
-		if th < 1 {
-			th = 1
-		}
+	return w, h, nil
+}
+
+// captureBGRA 经 GDI 把主屏幕直接缩放到 tw×th 拷回内存(返回已交换为 RGBA 的像素)。
+// 在驱动里缩放(StretchBlt)而不是先全分辨率落地再用 Go 缩:全分辨率位图本身
+// 在 2560×1440 上就有 14MB,逐像素搬运是先前 50ms/帧的主要来源。
+func captureBGRA(tw, th int) ([]byte, int, int, error) {
+	w, h, err := screenSize()
+	if err != nil {
+		return nil, 0, 0, err
 	}
+	dc, _, _ := procGetDC.Call(0)
+	if dc == 0 {
+		return nil, 0, 0, fmt.Errorf("screencap: 获取屏幕 DC 失败")
+	}
+	defer procReleaseDC.Call(0, dc)
 
 	memDC, _, _ := procCreateCompatDC.Call(dc)
 	if memDC == 0 {
-		return nil, fmt.Errorf("screencap: 创建兼容 DC 失败")
+		return nil, 0, 0, fmt.Errorf("screencap: 创建兼容 DC 失败")
 	}
 	defer procDeleteDC.Call(memDC)
 
 	bmp, _, _ := procCreateCompatBmp.Call(dc, uintptr(tw), uintptr(th))
 	if bmp == 0 {
-		return nil, fmt.Errorf("screencap: 创建兼容位图失败")
+		return nil, 0, 0, fmt.Errorf("screencap: 创建兼容位图失败")
 	}
 	defer procDeleteObject.Call(bmp)
 
@@ -103,7 +98,7 @@ func captureJPEG(maxWidth, quality int) ([]byte, error) {
 	procSetStretchMode.Call(memDC, 3)
 	if r, _, _ := procStretchBlt.Call(memDC, 0, 0, uintptr(tw), uintptr(th), dc, 0, 0,
 		uintptr(w), uintptr(h), uintptr(srcCopy|captureBlnk)); r == 0 {
-		return nil, fmt.Errorf("screencap: StretchBlt 失败")
+		return nil, 0, 0, fmt.Errorf("screencap: StretchBlt 失败")
 	}
 
 	var bmi bitmapInfo
@@ -117,16 +112,42 @@ func captureJPEG(maxWidth, quality int) ([]byte, error) {
 	lines, _, _ := procGetDIBits.Call(memDC, bmp, 0, uintptr(th),
 		uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&bmi)), dibRGBColors)
 	if lines == 0 {
-		return nil, fmt.Errorf("screencap: GetDIBits 失败")
+		return nil, 0, 0, fmt.Errorf("screencap: GetDIBits 失败")
 	}
 
-	// 位图字节序是 BGRA,原地按 uint32 交换最低/第三字节变成 RGBA,
-	// 缓冲直接当 NRGBA 用,不再逐像素搬到新图。
+	// 位图字节序是 BGRA,原地按 uint32 交换最低/第三字节变成 RGBA。
 	words := unsafe.Slice((*uint32)(unsafe.Pointer(&pixels[0])), len(pixels)/4)
 	for i, v := range words {
 		words[i] = (v & 0xFF00FF00) | ((v & 0x000000FF) << 16) | ((v >> 16) & 0x000000FF)
 	}
-	img := rgbaToYCbCr420(pixels, tw, th)
+	return pixels, tw, th, nil
+}
+
+func evenDown(n int) int { return n &^ 1 }
+
+// captureJPEG 抓取一帧并编码 JPEG(旧路径:软编码回退与无硬件编码平台用)。
+func captureJPEG(maxWidth, quality int) ([]byte, error) {
+	if quality <= 0 || quality > 100 {
+		quality = 55
+	}
+	w, h, err := screenSize()
+	if err != nil {
+		return nil, err
+	}
+	tw, th := w, h
+	if maxWidth > 0 && w > maxWidth {
+		tw = maxWidth
+		th = h * maxWidth / w
+		if th < 1 {
+			th = 1
+		}
+	}
+	pix, tw, th, err := captureBGRA(tw, th)
+	if err != nil {
+		return nil, err
+	}
+	y, u, v := rgbaToPlanes(pix, tw, th)
+	img := planesToYCbCr(y, u, v, tw, th)
 
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
@@ -135,60 +156,24 @@ func captureJPEG(maxWidth, quality int) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// rgbaToYCbCr420 把 RGBA 像素紧凑转为 4:2:0 YCbCr 平面。
-// 直接喂给 jpeg 编码器的快速路径:对 NRGBA 调用 Encode 会逐像素走接口转换
-// (一帧近百万次分配),自建 YCbCr 只需要整数运算的两趟扫描。
-func rgbaToYCbCr420(pix []byte, w, h int) *image.YCbCr {
-	img := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio420)
-	// Y 平面:BT.601 定点近似。
-	for y := 0; y < h; y++ {
-		srcRow := pix[y*w*4:]
-		dstRow := img.Y[y*img.YStride:]
-		for x := 0; x < w; x++ {
-			s := srcRow[x*4:]
-			r, g, b := int(s[0]), int(s[1]), int(s[2])
-			dstRow[x] = byte((77*r + 150*g + 29*b) >> 8)
-		}
+// captureIYUV 抓取一帧并返回 I420 平面(供硬件编码器输入),尺寸强制偶数。
+func captureIYUV(maxWidth int) (y, u, v []byte, w, h int, err error) {
+	sw, sh, err := screenSize()
+	if err != nil {
+		return nil, nil, nil, 0, 0, err
 	}
-	// 色度平面:2×2 块平均。
-	cw := (w + 1) / 2
-	ch := (h + 1) / 2
-	for by := 0; by < ch; by++ {
-		for bx := 0; bx < cw; bx++ {
-			var sr, sg, sb, n int
-			for dy := 0; dy < 2; dy++ {
-				y := by*2 + dy
-				if y >= h {
-					break
-				}
-				row := pix[y*w*4:]
-				for dx := 0; dx < 2; dx++ {
-					x := bx*2 + dx
-					if x >= w {
-						break
-					}
-					s := row[x*4:]
-					sr += int(s[0])
-					sg += int(s[1])
-					sb += int(s[2])
-					n++
-				}
-			}
-			r, g, b := sr/n, sg/n, sb/n
-			// BT.601:Cb = -0.169R -0.331G +0.5B +128;Cr = +0.5R -0.419G -0.081B +128(×256 定点)
-			img.Cb[by*img.CStride+bx] = clampByte(128 + ((-43*r - 85*g + 128*b) >> 8))
-			img.Cr[by*img.CStride+bx] = clampByte(128 + ((128*r - 107*g - 21*b) >> 8))
-		}
+	tw, th := evenDown(sw), evenDown(sh)
+	if maxWidth > 0 && tw > maxWidth {
+		tw = evenDown(maxWidth)
+		th = evenDown(sh * tw / sw)
 	}
-	return img
-}
-
-func clampByte(v int) byte {
-	if v < 0 {
-		return 0
+	if tw < 2 || th < 2 {
+		return nil, nil, nil, 0, 0, fmt.Errorf("screencap: 目标尺寸异常 %dx%d", tw, th)
 	}
-	if v > 255 {
-		return 255
+	pix, tw, th, err := captureBGRA(tw, th)
+	if err != nil {
+		return nil, nil, nil, 0, 0, err
 	}
-	return byte(v)
+	y, u, v = rgbaToPlanes(pix, tw, th)
+	return y, u, v, tw, th, nil
 }

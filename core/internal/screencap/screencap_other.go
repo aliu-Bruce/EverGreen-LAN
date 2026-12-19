@@ -6,3 +6,7 @@ package screencap
 func captureJPEG(maxWidth, quality int) ([]byte, error) {
 	return nil, ErrUnsupported
 }
+
+func captureIYUV(maxWidth int) (y, u, v []byte, w, h int, err error) {
+	return nil, nil, nil, 0, 0, ErrUnsupported
+}
