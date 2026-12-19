@@ -309,6 +309,7 @@
   "room.unmute": "채팅 허용",
   "room.block": "차단",
   "room.unblock": "차단 해제",
+  "set.autostartFailed": "자동 실행 설정에 실패했습니다",
   "chat.sendFolder": "폴더 보내기",
   "chat.pickChoiceBody": "파일 하나를 보낼까요, 폴더 전체를 묶어 보낼까요?",
   "tr.pickFolderTitle": "보낼 폴더 선택",

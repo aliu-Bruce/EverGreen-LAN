@@ -309,6 +309,7 @@
   "room.unmute": "解除禁言",
   "room.block": "拉黑",
   "room.unblock": "取消拉黑",
+  "set.autostartFailed": "开机自启设置失败",
   "chat.sendFolder": "发送文件夹",
   "chat.pickChoiceBody": "发单个文件，还是把整个文件夹打包发送？",
   "tr.pickFolderTitle": "选择要发送的文件夹",

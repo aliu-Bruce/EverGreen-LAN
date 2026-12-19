@@ -309,6 +309,7 @@
   "room.unmute": "発言許可",
   "room.block": "ブロック",
   "room.unblock": "ブロック解除",
+  "set.autostartFailed": "自動起動の設定に失敗しました",
   "chat.sendFolder": "フォルダーを送信",
   "chat.pickChoiceBody": "単一ファイルを送りますか、それともフォルダー全体をまとめて送りますか？",
   "tr.pickFolderTitle": "送信するフォルダーを選択",

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
+import '../core/autostart.dart';
 import '../core/dpapi.dart';
 import '../core/appearance.dart';
 import '../core/prefs.dart';
@@ -415,6 +416,24 @@ class _SettingsPageState extends State<SettingsPage> {
                     unawaited(app.prefs.save());
                     unawaited(EgWindow.setCloseToTray(v));
                     setState(() {});
+                  },
+                ),
+              ),
+              _Row(
+                title: app.langs.t('set.autostart'),
+                hint: app.langs.t('set.autostartHint'),
+                ctl: EgSwitch(
+                  value: app.prefs.autostart,
+                  onChanged: (v) async {
+                    final ok = await Autostart.setEnabled(v);
+                    if (!mounted) return;
+                    if (ok) {
+                      app.prefs.autostart = v;
+                      unawaited(app.prefs.save());
+                      setState(() {});
+                    } else {
+                      _snack(app.langs.t('set.autostartFailed'));
+                    }
                   },
                 ),
               ),

@@ -309,6 +309,7 @@
   "room.unmute": "Снять заглушку",
   "room.block": "Заблокировать",
   "room.unblock": "Разблокировать",
+  "set.autostartFailed": "Не удалось настроить автозапуск",
   "chat.sendFolder": "Отправить папку",
   "chat.pickChoiceBody": "Отправить один файл или упаковать всю папку?",
   "tr.pickFolderTitle": "Выберите папку для отправки",

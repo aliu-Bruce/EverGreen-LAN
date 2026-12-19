@@ -309,6 +309,7 @@
   "room.unmute": "Quitar silencio",
   "room.block": "Bloquear",
   "room.unblock": "Desbloquear",
+  "set.autostartFailed": "No se pudo configurar el inicio automático",
   "chat.sendFolder": "Enviar carpeta",
   "chat.pickChoiceBody": "¿Enviar un archivo o empaquetar toda la carpeta?",
   "tr.pickFolderTitle": "Elige una carpeta para enviar",

@@ -309,6 +309,7 @@
   "room.unmute": "Unmute member",
   "room.block": "Block",
   "room.unblock": "Unblock",
+  "set.autostartFailed": "Couldn't set launch at startup",
   "chat.sendFolder": "Send folder",
   "chat.pickChoiceBody": "Send a single file, or pack up a whole folder?",
   "tr.pickFolderTitle": "Choose a folder to send",

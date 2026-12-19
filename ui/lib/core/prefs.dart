@@ -21,6 +21,7 @@ class Prefs {
   bool autoReconnect = true; // 启动时恢复上次房间(见 AppState 会话恢复)
   bool chatSave = true; // 聊天记录加密落盘保存
   bool closeToTray = true; // 关闭窗口隐藏到托盘而非退出
+  bool autostart = false; // 开机自启(系统登录自启项,见 core/autostart.dart)
   int audioInId = -1; // 录音设备序号,-1 = 系统默认
   int audioOutId = -1; // 放音设备序号,-1 = 系统默认
   String savedCode = ''; // DPAPI 保护后的房间码(见 core/dpapi.dart)
@@ -85,6 +86,7 @@ class Prefs {
       autoReconnect = obj['autoReconnect'] != false;
       chatSave = obj['chatSave'] != false;
       closeToTray = obj['closeToTray'] != false;
+      autostart = obj['autostart'] == true;
       audioInId = (obj['audioInId'] as num?)?.toInt() ?? -1;
       audioOutId = (obj['audioOutId'] as num?)?.toInt() ?? -1;
       savedCode = (obj['savedCode'] as String?) ?? '';
@@ -113,6 +115,7 @@ class Prefs {
         'autoReconnect': autoReconnect,
         'chatSave': chatSave,
         'closeToTray': closeToTray,
+        'autostart': autostart,
         'audioInId': audioInId,
         'audioOutId': audioOutId,
         'savedCode': savedCode,
