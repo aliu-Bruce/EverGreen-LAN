@@ -52,6 +52,7 @@ import (
 	"net"
 	"os"
 	"os/user"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -158,6 +159,9 @@ type Bridge struct {
 
 	muteMu sync.Mutex
 	muted  map[string]bool // 房主禁言的成员隧道 IP(会话级,内存)
+
+	tmpMu    sync.Mutex
+	tmpFiles map[string]string // 文件夹打包的临时 zip:传输 ID → 路径,完成后回收
 
 	voice *voice.Manager // 通话音频面(随房间启停由呼叫状态机驱动)
 
@@ -312,6 +316,8 @@ func (b *Bridge) dispatch(line string) {
 		b.opPickFile(req)
 	case "pick-save":
 		b.opPickSave(req)
+	case "pick-folder":
+		b.opPickFolder(req)
 	case "ping":
 		go b.opPing(req)
 	case "chat-send":
@@ -748,10 +754,27 @@ func (b *Bridge) opSendFile(req request) {
 		b.errID(req.ID, "目标成员不在房间内")
 		return
 	}
-	id, err := mgr.Send(target, req.Path)
+	// 文件夹打包成一个 zip 再按普通文件发送,接收方只确认一次。
+	path := req.Path
+	var tempZip string
+	if info, serr := os.Stat(path); serr == nil && info.IsDir() {
+		zipPath, zerr := makeFolderZip(path)
+		if zerr != nil {
+			b.errID(req.ID, "打包文件夹失败: %v", zerr)
+			return
+		}
+		tempZip, path = zipPath, zipPath
+	}
+	id, err := mgr.Send(target, path)
 	if err != nil {
+		if tempZip != "" {
+			_ = os.Remove(tempZip)
+		}
 		b.errID(req.ID, "%v", err)
 		return
+	}
+	if tempZip != "" {
+		b.registerTempFile(id, tempZip)
 	}
 	b.send(map[string]any{"type": "ok", "id": req.ID, "transfer": id})
 }
@@ -809,6 +832,74 @@ func (b *Bridge) opPickFile(req request) {
 	}()
 }
 
+func (b *Bridge) opPickFolder(req request) {
+	title := req.Title
+	if title == "" {
+		title = "选择文件夹"
+	}
+	go func() {
+		path, err := filedialog.Folder(title)
+		b.replyPick(req.ID, path, err)
+	}()
+}
+
+// makeFolderZip 在系统临时目录建 <文件夹名>.zip 并打包;重名时追加序号。
+func makeFolderZip(dir string) (string, error) {
+	base := filepath.Base(filepath.Clean(dir))
+	var sb strings.Builder
+	for _, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r > 127:
+			sb.WriteRune(r)
+		default:
+			sb.WriteRune('_')
+		}
+	}
+	name := sb.String()
+	if name == "" || name == "." || name == ".." {
+		name = "folder"
+	}
+	for i := 0; ; i++ {
+		fileName := name + ".zip"
+		if i > 0 {
+			fileName = fmt.Sprintf("%s-%d.zip", name, i)
+		}
+		out := filepath.Join(os.TempDir(), fileName)
+		f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return "", err
+		}
+		_ = f.Close()
+		if err := transfer.ZipFolder(dir, out); err != nil {
+			_ = os.Remove(out)
+			return "", err
+		}
+		return out, nil
+	}
+}
+
+func (b *Bridge) registerTempFile(id, path string) {
+	b.tmpMu.Lock()
+	defer b.tmpMu.Unlock()
+	if b.tmpFiles == nil {
+		b.tmpFiles = map[string]string{}
+	}
+	b.tmpFiles[id] = path
+}
+
+func (b *Bridge) cleanupTempFile(id string) {
+	b.tmpMu.Lock()
+	path := b.tmpFiles[id]
+	delete(b.tmpFiles, id)
+	b.tmpMu.Unlock()
+	if path != "" {
+		_ = os.Remove(path)
+	}
+}
+
 func (b *Bridge) opPickSave(req request) {
 	title := req.Title
 	if title == "" {
@@ -838,6 +929,9 @@ func (b *Bridge) replyPick(id, path string, err error) {
 
 // transferEvent 把传输状态转为界面事件;回调来自多个传输协程。
 func (b *Bridge) transferEvent(e transfer.Event) {
+	if e.Kind == "done" {
+		b.cleanupTempFile(e.ID)
+	}
 	fields := map[string]any{
 		"type": "event", "name": "file-" + e.Kind,
 		"transfer": e.ID, "peer": e.Peer, "file": e.Name,

@@ -17,3 +17,7 @@ func Open(title string) (string, error) { return open(title) }
 // Save 弹出保存对话框,defaultName 作为建议文件名。
 // 用户取消时 path 为空且 err 为 nil。
 func Save(title, defaultName string) (string, error) { return save(title, defaultName) }
+
+// Folder 弹出选择文件夹对话框,返回用户选择的绝对目录路径。
+// 用户取消时 path 为空且 err 为 nil。
+func Folder(title string) (string, error) { return folder(title) }

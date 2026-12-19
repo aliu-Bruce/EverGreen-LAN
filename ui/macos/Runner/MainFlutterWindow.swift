@@ -138,6 +138,17 @@ class MainFlutterWindow: NSWindow {
           identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
         result(nil)
+      case "pickFolder":
+        let folderPanel = NSOpenPanel()
+        folderPanel.canChooseFiles = false
+        folderPanel.canChooseDirectories = true
+        folderPanel.allowsMultipleSelection = false
+        if let title = call.arguments as? String { folderPanel.message = title }
+        if folderPanel.runModal() == .OK, let url = folderPanel.url {
+          result(url.path)
+        } else {
+          result(nil)
+        }
       case "pickFile":
         let panel = NSOpenPanel()
         panel.canChooseFiles = true

@@ -23,6 +23,7 @@ Future<void> main() async {
   final app = AppState();
   app.notifier = EgWindow.notify;
   app.nativePickFile = EgWindow.pickFile;
+  app.nativePickFolder = EgWindow.pickFolder;
   app.nativePickSave = EgWindow.pickSave;
   EgWindow.initNativeEvents();
   EgWindow.onTrayVisibility = app.onTrayVisibilityChanged;

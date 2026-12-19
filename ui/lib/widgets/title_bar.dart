@@ -50,6 +50,9 @@ class EgWindow {
   /// 系统文件选择(非 Windows 平台走原生通道;Windows 由核心对话框负责)。
   static Future<String?> pickFile(String title) => _pick('pickFile', {'title': title});
 
+  /// 系统文件夹选择(非 Windows 走原生通道;Windows 由核心对话框负责)。
+  static Future<String?> pickFolder(String title) => _pick('pickFolder', {'title': title});
+
   /// 系统保存对话框;name 为建议文件名。
   static Future<String?> pickSave(String title, String name) => _pick('pickSave', {'title': title, 'name': name});
 

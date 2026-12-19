@@ -6,3 +6,4 @@ package filedialog
 // 界面据此降级为手动输入路径,而不是让功能不可用。
 func open(string) (string, error)         { return "", ErrUnsupported }
 func save(string, string) (string, error) { return "", ErrUnsupported }
+func folder(string) (string, error)       { return "", ErrUnsupported }

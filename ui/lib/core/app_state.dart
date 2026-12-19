@@ -156,6 +156,7 @@ class AppState extends ChangeNotifier {
   void Function(String title, String body)? notifier;
   // 系统文件对话框:非 Windows 平台由外壳注入原生通道实现(核心对话框仅 Windows)。
   Future<String?> Function(String title)? nativePickFile;
+  Future<String?> Function(String title)? nativePickFolder;
   Future<String?> Function(String title, String name)? nativePickSave;
 
   String? _sessionSavedKey;
@@ -603,6 +604,20 @@ class AppState extends ChangeNotifier {
     final ack = await bridge.request({
       'op': 'pick-file',
       'title': title ?? langs.t('tr.pickTitle'),
+    }, timeout: const Duration(minutes: 5));
+    if (ack['cancel'] == true) return null;
+    final path = (ack['path'] as String?) ?? '';
+    return path.isEmpty ? null : path;
+  }
+
+  // 选择文件夹(整包发送时先在核心侧打成 zip);取消返回 null。
+  Future<String?> pickFolder({String? title}) async {
+    if (!Platform.isWindows && nativePickFolder != null) {
+      return nativePickFolder!(title ?? langs.t('tr.pickFolderTitle'));
+    }
+    final ack = await bridge.request({
+      'op': 'pick-folder',
+      'title': title ?? langs.t('tr.pickFolderTitle'),
     }, timeout: const Duration(minutes: 5));
     if (ack['cancel'] == true) return null;
     final path = (ack['path'] as String?) ?? '';
@@ -1303,7 +1318,8 @@ class AppState extends ChangeNotifier {
   Future<void> _sendDroppedFile(String path) async {
     try {
       final st = await FileStat.stat(path);
-      if (st.type != FileSystemEntityType.file) return;
+      // 文件夹也收:核心侧会打成 zip 按单个文件发送。
+      if (st.type != FileSystemEntityType.file && st.type != FileSystemEntityType.directory) return;
     } catch (_) {
       return;
     }

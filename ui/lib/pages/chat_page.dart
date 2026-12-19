@@ -113,6 +113,52 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _pickAndSendFolder(AppState app, String toIP) async {
+    try {
+      final path = await app.pickFolder();
+      if (path == null || !mounted) return;
+      final err = toIP.isEmpty
+          ? await app.sendFileToAllChat(path)
+          : await app.sendFileChat(path, toIP: toIP);
+      if (err != null && mounted) _showError(err);
+    } on IpcError catch (e) {
+      if (mounted) _showError(e.message);
+    }
+  }
+
+  // 回形针:先选发单个文件还是整个文件夹(文件夹由核心打包成 zip 发送)。
+  void _showSendChoice(AppState app, String toIP) {
+    final t = (String k) => app.langs.t(k);
+    final c = Eg.of(context).c;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => EgSkinDialog(
+        title: t('tr.pickTitle'),
+        child: Text(t('chat.pickChoiceBody'), style: egText(c, size: 13, color: c.muted, height: 1.6)),
+        actions: [
+          EgButton(label: t('btn.close'), small: true, onPressed: () => Navigator.of(dialogContext).pop()),
+          EgButton(
+            label: t('chat.sendFolder'),
+            small: true,
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              _pickAndSendFolder(app, toIP);
+            },
+          ),
+          EgButton(
+            label: t('chat.sendFile'),
+            kind: EgBtnKind.primary,
+            small: true,
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              _pickAndSendFile(app, toIP);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _acceptFile(AppState app, ChatMessage m) async {
     if (_busyFileId != null) return;
     final task = m.transferIds.isEmpty ? null : _taskOf(app, m.transferIds.first);
@@ -413,7 +459,7 @@ class _ChatPageState extends State<ChatPage> {
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
-                            onTap: () => _pickAndSendFile(app, effectiveTo),
+                            onTap: () => _showSendChoice(app, effectiveTo),
                             child: EgSeat(icon: Symbols.attach_file_rounded, size: 44, iconSize: 22, fill: 1),
                           ),
                         ),

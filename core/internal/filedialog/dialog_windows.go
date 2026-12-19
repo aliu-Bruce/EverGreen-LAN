@@ -52,6 +52,11 @@ var (
 	procGetOpenFileName = comdlg32.NewProc("GetOpenFileNameW")
 	procGetSaveFileName = comdlg32.NewProc("GetSaveFileNameW")
 	procCommDlgExtError = comdlg32.NewProc("CommDlgExtendedError")
+	shell32             = syscall.NewLazyDLL("shell32.dll")
+	procBrowseFolder    = shell32.NewProc("SHBrowseForFolderW")
+	procPathFromIDList  = shell32.NewProc("SHGetPathFromIDListW")
+	ole32               = syscall.NewLazyDLL("ole32.dll")
+	procCoTaskMemFree   = ole32.NewProc("CoTaskMemFree")
 )
 
 const fileBufLen = 4096
@@ -97,6 +102,46 @@ func save(title, defaultName string) (string, error) {
 	ok, err := callDialog(procGetSaveFileName, &ofn)
 	if err != nil || !ok {
 		return "", err
+	}
+	return syscall.UTF16ToString(buf), nil
+}
+
+// BROWSEINFOW 的 64 位布局。
+type browseInfo struct {
+	owner       uintptr
+	root        uintptr
+	displayName *uint16
+	title       *uint16
+	flags       uint32
+	callback    uintptr
+	param       uintptr
+	image       int32
+	lparam      uintptr
+}
+
+const (
+	bifReturnOnlyFsDirs = 0x00000001
+	bifNewDialogStyle   = 0x00000040
+)
+
+// folder 用 SHBrowseForFolderW 让用户选目录(老式对话框但足够:只取路径)。
+func folder(title string) (string, error) {
+	title16, _ := syscall.UTF16PtrFromString(title)
+	display := make([]uint16, 260)
+	bi := browseInfo{
+		displayName: &display[0],
+		title:       title16,
+		flags:       bifReturnOnlyFsDirs | bifNewDialogStyle,
+	}
+	pidl, _, _ := procBrowseFolder.Call(uintptr(unsafe.Pointer(&bi)))
+	if pidl == 0 {
+		return "", nil // 用户取消
+	}
+	defer procCoTaskMemFree.Call(pidl)
+	buf := make([]uint16, 1024)
+	ok, _, _ := procPathFromIDList.Call(pidl, uintptr(unsafe.Pointer(&buf[0])))
+	if ok == 0 {
+		return "", fmt.Errorf("filedialog: 无法读取所选文件夹路径")
 	}
 	return syscall.UTF16ToString(buf), nil
 }

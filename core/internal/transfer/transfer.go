@@ -13,6 +13,7 @@
 package transfer
 
 import (
+	"archive/zip"
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -166,6 +168,73 @@ func (m *Manager) Close() {
 		m.tasks = map[string]*task{}
 		m.mu.Unlock()
 	})
+}
+
+// ZipFolder 把目录递归打包成 outPath 的 zip:目录条目与相对结构保留,
+// 只收普通文件(符号链接等特殊文件跳过)。接收方按单个文件接收解压即可。
+func ZipFolder(dir, outPath string) error {
+	root := filepath.Clean(dir)
+	out, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	zw := zip.NewWriter(out)
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		arc := filepath.Base(root) + "/" + filepath.ToSlash(rel)
+		if d.IsDir() {
+			_, err := zw.CreateHeader(&zip.FileHeader{Name: arc + "/", Method: zip.Store})
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil // 符号链接与特殊文件不打包,避免跟随到目录外
+		}
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		hdr.Name = arc
+		hdr.Method = zip.Deflate
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(w, f)
+		closeErr := f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	})
+	if walkErr != nil {
+		_ = zw.Close()
+		_ = out.Close()
+		_ = os.Remove(outPath)
+		return walkErr
+	}
+	if err := zw.Close(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(outPath)
+		return err
+	}
+	return out.Close()
 }
 
 // Send 把本机文件发给成员 peer;立即返回传输编号,进度与结果通过事件报告。

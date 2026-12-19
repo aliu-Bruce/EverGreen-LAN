@@ -281,8 +281,10 @@ void window_method_call_cb(FlMethodChannel* channel,
     g_free(text);
     fl_method_call_respond_success(method_call, nullptr, &error);
   } else if (g_str_equal(method, "pickFile") ||
-             g_str_equal(method, "pickSave")) {
+             g_str_equal(method, "pickSave") ||
+             g_str_equal(method, "pickFolder")) {
     const bool save = g_str_equal(method, "pickSave");
+    const bool folder = g_str_equal(method, "pickFolder");
     FlValue* args = fl_method_call_get_args(method_call);
     const gchar* title = nullptr;
     const gchar* name = nullptr;
@@ -295,7 +297,10 @@ void window_method_call_cb(FlMethodChannel* channel,
     }
     GtkFileChooserNative* dialog = gtk_file_chooser_native_new(
         title, window,
-        save ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN,
+        save
+            ? GTK_FILE_CHOOSER_ACTION_SAVE
+            : (folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
+                      : GTK_FILE_CHOOSER_ACTION_OPEN),
         save ? "_Save" : "_Open", "_Cancel");
     if (save && name != nullptr) {
       gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), name);
