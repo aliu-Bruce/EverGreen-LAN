@@ -704,10 +704,13 @@ func (b *Bridge) opMembers(req request) {
 	case "hosting":
 		list = b.host.Members()
 	case "joined":
+		gtx, grx := b.guest.Stats()
 		list = []mesh.MemberInfo{{
 			Name: b.guest.HostName(),
 			IP:   b.guest.HostIP().String(),
 			Pub:  hex.EncodeToString(b.guest.PeerPub()),
+			Tx:   grx, // 主机发给本端的
+			Rx:   gtx, // 本端发给主机的
 		}}
 	}
 	state := b.state

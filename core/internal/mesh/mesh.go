@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -53,6 +54,10 @@ type MemberInfo struct {
 	IP    string `json:"ip"`
 	Pub   string `json:"pub"`
 	Muted bool   `json:"muted"`
+	// Tx/Rx 是该成员的累计流量(加密通道里的明文负载字节):
+	// Tx 为该成员发出的,Rx 为该成员收到的。均为会话累计值。
+	Tx int64 `json:"tx"`
+	Rx int64 `json:"rx"`
 }
 
 // ErrKicked 表示成员已被房主移出房间(Guest.Recv 收到踢出帧后返回)。
@@ -118,6 +123,9 @@ type Guest struct {
 	flow        *stream.Session
 	pingMu      sync.Mutex
 	pingPending map[[8]byte]chan struct{}
+
+	outBytes atomic.Int64 // 本端发出(去往主机)
+	inBytes  atomic.Int64 // 本端收到(来自主机)
 
 	voiceMu   sync.RWMutex
 	voiceSink func(fromIP string, seq uint16, audio []byte)
@@ -228,11 +236,17 @@ func (d guestFlow) Deliver(_ net.IP, data []byte) error { return d.g.Send(data) 
 // Flow 返回成员侧的可靠流集合,供文件传输与插件宿主使用。
 func (g *Guest) Flow() *stream.Session { return g.flow }
 
+// Stats 返回本端与主机之间的累计流量(发出/收到,明文负载字节)。
+func (g *Guest) Stats() (tx, rx int64) {
+	return g.outBytes.Load(), g.inBytes.Load()
+}
+
 // Send 投递一个 IP 包到主机;单播与广播的去向由主机裁决。
 func (g *Guest) Send(pkt []byte) error {
 	if _, err := g.pc.WriteToUDP(g.sess.Seal(pkt), g.remote); err != nil {
 		return fmt.Errorf("mesh: 发送失败: %w", err)
 	}
+	g.outBytes.Add(int64(len(pkt)))
 	return nil
 }
 
@@ -248,6 +262,7 @@ func (g *Guest) Recv() ([]byte, error) {
 		if err != nil {
 			continue // 噪声或伪造帧
 		}
+		g.inBytes.Add(int64(len(payload)))
 		if isAssign(payload) {
 			continue // 主机对重连的幂等重发,首帧分配在握手内已消费
 		}
@@ -545,6 +560,8 @@ type member struct {
 	name     string
 	ip       net.IP
 	at       time.Time
+	outBytes atomic.Int64 // 成员发出、主机收到
+	inBytes  atomic.Int64 // 主机发出、成员收到
 	pend     bool
 	awaiting bool // 已交入房证明、等房主批准(仅 requireApproval 时)
 }
@@ -739,6 +756,9 @@ func (h *Host) handle(from *net.UDPAddr, frame []byte) {
 		return // 无效帧
 	}
 	h.touchMember(m)
+	if !m.pend {
+		m.outBytes.Add(int64(len(payload)))
+	}
 	if m.pend {
 		if !isReady(payload) {
 			return // 入房前只认入房证明
@@ -1377,7 +1397,11 @@ func (h *Host) Members() []MemberInfo {
 	defer h.mu.RUnlock()
 	out := make([]MemberInfo, 0, len(h.byIP))
 	for _, m := range h.byIP {
-		out = append(out, MemberInfo{Name: m.name, IP: m.ip.String(), Pub: m.pub, Muted: h.IsMutedMember(m.ip.String())})
+		out = append(out, MemberInfo{
+			Name: m.name, IP: m.ip.String(), Pub: m.pub,
+			Muted: h.IsMutedMember(m.ip.String()),
+			Tx:    m.outBytes.Load(), Rx: m.inBytes.Load(),
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].IP < out[j].IP
@@ -1412,6 +1436,7 @@ func (h *Host) writeTo(to *net.UDPAddr, frame []byte) {
 func (h *Host) rawSend(m *member, pkt []byte) {
 	h.sendMu.Lock()
 	defer h.sendMu.Unlock()
+	m.inBytes.Add(int64(len(pkt)))
 	h.writeTo(m.addr, m.sess.Seal(pkt))
 }
 

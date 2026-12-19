@@ -596,15 +596,33 @@ class _MembersTable extends StatelessWidget {
   final bool hosting;
   const _MembersTable({required this.app, required this.hosting});
 
-  Widget _latencyCell(EgColors c, int? ms, [List<int> hist = const []]) {
+  static String _fmtBytes(int n) {
+    if (n < 1024) return '$n B';
+    if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+    if (n < 1024 * 1024 * 1024) return '${(n / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(n / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  // 延迟行下面附该成员的累计流量:↓ 收到(该成员收到) ↑ 发出(该成员发出)。
+  Widget _latencyCell(EgColors c, int? ms, {List<int> hist = const [], int tx = 0, int rx = 0}) {
     final color = ms == null ? c.muted : (ms < 50 ? c.acc : (ms < 150 ? c.warn : c.bad));
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(ms == null ? '—' : '$ms ms', style: egMono(c, size: 12.5, color: color)),
-        if (hist.length >= 2) ...[
-          const SizedBox(width: 8),
-          SizedBox(width: 44, height: 14, child: CustomPaint(painter: _SparkPainter(hist, color))),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(ms == null ? '—' : '$ms ms', style: egMono(c, size: 12.5, color: color)),
+            if (hist.length >= 2) ...[
+              const SizedBox(width: 8),
+              SizedBox(width: 44, height: 14, child: CustomPaint(painter: _SparkPainter(hist, color))),
+            ],
+          ],
+        ),
+        if (tx + rx > 0) ...[
+          const SizedBox(height: 2),
+          Text('↓${_fmtBytes(rx)} ↑${_fmtBytes(tx)}', style: egMono(c, size: 10.5, color: c.faint)),
         ],
       ],
     );
@@ -740,7 +758,7 @@ class _MembersTable extends StatelessWidget {
         ),
         Text(app.selfIp ?? '—', style: egMono(c, size: 12.5, color: c.muted)),
         Text('—', style: egMono(c, size: 12.5, color: c.muted)),
-        _latencyCell(c, hosting ? null : app.latencies[app.hostAddr], app.latencyHistory[app.hostAddr] ?? const []),
+        _latencyCell(c, hosting ? null : app.latencies[app.hostAddr], hist: app.latencyHistory[app.hostAddr] ?? const []),
         const SizedBox.shrink(),
       ],
     ];
@@ -752,7 +770,8 @@ class _MembersTable extends StatelessWidget {
           Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((m['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(ip.isEmpty ? '—' : ip, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
-          _latencyCell(c, app.latencies[ip], app.latencyHistory[ip] ?? const []),
+          _latencyCell(c, app.latencies[ip], hist: app.latencyHistory[ip] ?? const [],
+              tx: (m['tx'] as num?)?.toInt() ?? 0, rx: (m['rx'] as num?)?.toInt() ?? 0),
           _opsCell(c, ip, muted: m['muted'] == true),
         ]);
       }
@@ -767,16 +786,24 @@ class _MembersTable extends StatelessWidget {
             Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.panel2, iconColor: app.speakingIPs.contains(ip) ? c.acc : c.muted, fill: app.speakingIPs.contains(ip) ? 1 : 0), const SizedBox(width: 10), Flexible(child: Text((r['name'] as String?) ?? '', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
             Text(ip, style: egMono(c, size: 12.5, color: c.muted)),
             Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
-            _latencyCell(c, app.latencies[ip], app.latencyHistory[ip] ?? const []),
+            _latencyCell(c, app.latencies[ip], hist: app.latencyHistory[ip] ?? const []),
             _opsCell(c, ip, muted: r['muted'] == true),
           ]);
         }
       } else {
+        Map<String, dynamic>? hostInfo;
+        for (final mm in app.members) {
+          if ((mm['ip'] as String?) == app.hostAddr) {
+            hostInfo = mm;
+            break;
+          }
+        }
         rows.add([
           Row(children: [EgSeat(icon: Symbols.person_rounded, size: 36, iconSize: 18, seatColor: c.accDim, iconColor: c.acc, fill: 1), const SizedBox(width: 10), Flexible(child: Text(app.hostName ?? '—', style: egText(c, size: 13, weight: FontWeight.w600), overflow: TextOverflow.ellipsis))]),
           Text(app.hostAddr, style: egMono(c, size: 12.5, color: c.muted)),
           Text(t('link.direct'), style: egMono(c, size: 12.5, color: c.acc)),
-          _latencyCell(c, app.latencies[app.hostAddr], app.latencyHistory[app.hostAddr] ?? const []),
+          _latencyCell(c, app.latencies[app.hostAddr], hist: app.latencyHistory[app.hostAddr] ?? const [],
+              tx: (hostInfo?['tx'] as num?)?.toInt() ?? 0, rx: (hostInfo?['rx'] as num?)?.toInt() ?? 0),
           _opsCell(c, app.hostAddr, muted: false),
         ]);
       }
