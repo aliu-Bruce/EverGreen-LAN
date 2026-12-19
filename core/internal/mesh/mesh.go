@@ -38,6 +38,7 @@ const (
 	rejectMagic = "EGLANJ2" // 主机 → 成员(加密):入房审批被拒绝
 	voiceMagic  = "EGV1"    // 语音帧:发送方地址(4) + 序号(2) + μ-law 音频
 	screenMagic = "EGS1"    // 屏幕分片帧:发送方(4) + 接收方(4) + 帧号(4) + 分片序(2) + 分片数(2) + 模式(1) + 分片
+	musicMagic  = "EGM1"    // 音乐帧:发送方(4) + 时间戳(8,100ns) + 序号(4) + AAC 访问单元
 
 	pingTimeout = 2500 * time.Millisecond
 	// 成员心跳与陈旧清理:成员每 5 秒发一次探测帧保活,主机 25 秒无任何帧即判离线。
@@ -132,6 +133,8 @@ type Guest struct {
 	voiceSink func(fromIP string, seq uint16, audio []byte)
 	scrMu     sync.RWMutex
 	scrSink   func(fromIP string, frameID uint32, fragIdx, fragCnt int, mode byte, chunk []byte)
+	musMu     sync.RWMutex
+	musSink   func(fromIP string, pts int64, seq uint32, au []byte)
 	hbStop    chan struct{}
 	closeOnce sync.Once
 }
@@ -293,6 +296,15 @@ func (g *Guest) Recv() ([]byte, error) {
 			}
 			continue
 		}
+		if fromIP, pts, seq, au, ok := parseMusic(payload); ok {
+			g.musMu.RLock()
+			sink := g.musSink
+			g.musMu.RUnlock()
+			if sink != nil {
+				sink(fromIP.String(), pts, seq, append([]byte(nil), au...))
+			}
+			continue
+		}
 		if fromIP, seq, audio, ok := parseVoice(payload); ok {
 			g.voiceMu.RLock()
 			sink := g.voiceSink
@@ -410,6 +422,21 @@ func (g *Guest) SetScreenSink(fn func(fromIP string, frameID uint32, fragIdx, fr
 func (g *Guest) SendScreen(receiverIP net.IP, frameID uint32, fragIdx, fragCnt uint16, mode byte, chunk []byte) error {
 	if _, err := g.pc.WriteToUDP(g.sess.Seal(packScreen(g.selfNet.IP, receiverIP, frameID, fragIdx, fragCnt, mode, chunk)), g.remote); err != nil {
 		return fmt.Errorf("mesh: 发送屏幕分片失败: %w", err)
+	}
+	return nil
+}
+
+// SetMusicSink 设置音乐帧接收回调;传 nil 停收。
+func (g *Guest) SetMusicSink(fn func(fromIP string, pts int64, seq uint32, au []byte)) {
+	g.musMu.Lock()
+	defer g.musMu.Unlock()
+	g.musSink = fn
+}
+
+// SendMusic 把一个 AAC 访问单元发给主机(由主机中继给全员;pts 为歌曲时间线 100ns)。
+func (g *Guest) SendMusic(pts int64, seq uint32, au []byte) error {
+	if _, err := g.pc.WriteToUDP(g.sess.Seal(packMusic(g.selfNet.IP, pts, seq, au)), g.remote); err != nil {
+		return fmt.Errorf("mesh: 发送音乐失败: %w", err)
 	}
 	return nil
 }
@@ -548,6 +575,102 @@ func packVoice(sender net.IP, seq uint16, audio []byte) []byte {
 	p = append(p, s[:]...)
 	p = append(p, audio...)
 	return p
+}
+
+// packMusic 打包音乐帧:魔数 + 发送方(4) + 时间戳(8) + 序号(4) + AAC 访问单元。
+func packMusic(sender net.IP, pts int64, seq uint32, au []byte) []byte {
+	p := make([]byte, 0, 20+len(au))
+	p = append(p, musicMagic...)
+	var b4 [4]byte
+	if v4 := sender.To4(); v4 != nil {
+		copy(b4[:], v4)
+	}
+	p = append(p, b4[:]...)
+	var b8 [8]byte
+	binary.BigEndian.PutUint64(b8[:], uint64(pts))
+	p = append(p, b8[:]...)
+	binary.BigEndian.PutUint32(b4[:], seq)
+	p = append(p, b4[:]...)
+	return append(p, au...)
+}
+
+// parseMusic 解包音乐帧;长度不足或魔数不符判假。
+func parseMusic(payload []byte) (sender net.IP, pts int64, seq uint32, au []byte, ok bool) {
+	const head = 4 + 4 + 8 + 4
+	if len(payload) < head || string(payload[:4]) != musicMagic {
+		return nil, 0, 0, nil, false
+	}
+	return net.IP(payload[4:8]), int64(binary.BigEndian.Uint64(payload[8:16])),
+		binary.BigEndian.Uint32(payload[16:20]), payload[head:], true
+}
+
+// SetMusicSink 设置主机聆听音乐时的接收回调;传 nil 停收。
+func (h *Host) SetMusicSink(fn func(fromIP string, pts int64, seq uint32, au []byte)) {
+	h.musMu.Lock()
+	defer h.musMu.Unlock()
+	h.musSink = fn
+}
+
+// SetMusicFrom 设定获批 DJ 成员 IP(仅其音乐帧被中继给全员);空字符串 = 无人被批。
+func (h *Host) SetMusicFrom(ip string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.musicFrom = ip
+}
+
+// SendMusicAll 主机作为 DJ 把一个 AAC 访问单元广播给全体成员(不含主机自己)。
+func (h *Host) SendMusicAll(pts int64, seq uint32, au []byte) error {
+	packed := packMusic(h.selfIP, pts, seq, au)
+	h.mu.RLock()
+	targets := make([]*member, 0, len(h.byIP))
+	for _, m := range h.byIP {
+		if !m.pend {
+			targets = append(targets, m)
+		}
+	}
+	h.mu.RUnlock()
+	for _, m := range targets {
+		h.rawSend(m, packed)
+	}
+	return nil
+}
+
+// forwardMusic 中继成员的音乐帧:只转发获批 DJ 的,发到其余全体 + 主机聆听回调;
+// 头里的发送方必须与会话成员一致(伪造直接丢)。
+func (h *Host) forwardMusic(from *member, senderIP net.IP, pts int64, seq uint32, au []byte) {
+	if from.ip == nil || !senderIP.Equal(from.ip) {
+		return
+	}
+	h.mu.RLock()
+	allowed := h.musicFrom
+	h.mu.RUnlock()
+	if allowed == "" || senderIP.String() != allowed {
+		return
+	}
+	h.voiceMu.RLock()
+	muted := h.mutedPeers[senderIP.String()]
+	h.voiceMu.RUnlock()
+	if muted {
+		return
+	}
+	h.musMu.RLock()
+	sink := h.musSink
+	h.musMu.RUnlock()
+	if sink != nil {
+		sink(senderIP.String(), pts, seq, append([]byte(nil), au...))
+	}
+	packed := packMusic(senderIP, pts, seq, au)
+	h.mu.RLock()
+	targets := make([]*member, 0, len(h.byIP))
+	for _, m := range h.byIP {
+		if m != from && !m.pend {
+			targets = append(targets, m)
+		}
+	}
+	h.mu.RUnlock()
+	for _, m := range targets {
+		h.rawSend(m, packed)
+	}
 }
 
 // packScreen 打包屏幕分片帧:魔数 + 发送方 + 接收方 + 帧号 + 分片序/数 + 模式 + 分片。
@@ -713,7 +836,10 @@ type Host struct {
 	voicePairs   map[string]string // 成员 IP ↔ 通话对方 IP(主机 IP 表示与主机通话)
 	scrMu        sync.RWMutex
 	scrSink      func(fromIP string, frameID uint32, fragIdx, fragCnt int, mode byte, chunk []byte) // 主机观看屏幕时的接收回调
-	mutedPeers   map[string]bool                                                                    // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
+	musMu        sync.RWMutex
+	musSink      func(fromIP string, pts int64, seq uint32, au []byte) // 主机聆听音乐时的接收回调
+	musicFrom    string                                                // 获批的 DJ 成员 IP(仅其音乐帧被转发);空 = 无人被批
+	mutedPeers   map[string]bool                                       // 被房主禁言的成员 IP(语音在此丢弃,聊天由 chat 包过滤)
 	voiceSink    func(fromIP string, seq uint16, audio []byte)
 	voiceChannel map[string]bool // 群语音频道成员 IP 集合(含主机自)
 
@@ -919,6 +1045,10 @@ func (h *Host) handle(from *net.UDPAddr, frame []byte) {
 	}
 	if _, seq, audio, ok := parseVoice(payload); ok {
 		h.handleVoice(m, seq, audio)
+		return
+	}
+	if senderIP, pts, seq, au, ok := parseMusic(payload); ok {
+		h.forwardMusic(m, senderIP, pts, seq, au)
 		return
 	}
 	if senderIP, receiverIP, fid, idx, cnt, mode, chunk, ok := parseScreen(payload); ok {

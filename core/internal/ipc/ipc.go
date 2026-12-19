@@ -66,6 +66,7 @@ import (
 	"eglan/internal/filedialog"
 	"eglan/internal/firewall"
 	"eglan/internal/mesh"
+	"eglan/internal/music"
 	"eglan/internal/room"
 	"eglan/internal/screencap"
 	"eglan/internal/stream"
@@ -180,6 +181,19 @@ type Bridge struct {
 	scrDoneID   uint32
 	scrFragMode byte
 	scrEnc      *screencap.H264Encoder // 分享端硬件编码器(scrMu 守护引用)
+
+	// 全局音乐(musMu 守护):聆听/广播状态与本地播放器、解码器。
+	musMu       sync.Mutex
+	musPhase    string // idle/requesting/requested/approved/broadcasting/listening
+	musPeerIP   string
+	musPeerName string
+	musTitle    string
+	musStop     chan struct{}
+	musPlayer   *music.Player
+	musDec      *music.Decoder
+	musDecFail  bool
+	musMuted    bool
+	musLastSeq  uint32
 	decMu       sync.Mutex
 	scrDec      *screencap.H264Decoder
 	decFailed   bool
@@ -372,6 +386,16 @@ func (b *Bridge) dispatch(line string) {
 		b.opScreenRespond(req)
 	case "screen-stop":
 		b.opScreenStop(req)
+	case "music-play":
+		b.opMusicPlay(req)
+	case "music-request":
+		b.opMusicRequest(req)
+	case "music-respond":
+		b.opMusicRespond(req)
+	case "music-stop":
+		b.opMusicStop(req)
+	case "music-mute":
+		b.opMusicMute(req)
 	case "audio-devices":
 		b.opAudioDevices(req)
 	case "diagnostics":
@@ -582,6 +606,7 @@ func (b *Bridge) opStartHost(req request) {
 	b.chat = chat.New(h.SelfIP(), "", true, h.Flow(), b.chatName, b.onChatEvent)
 	b.chat.SetFilter(b.isMutedIP)
 	h.SetVoiceSink(b.onVoiceFrame)
+	h.SetMusicSink(b.onMusicAU)
 	h.SetScreenSink(b.onScreenChunk)
 	go b.acceptLoop(h.Flow(), b.xfer, b.chat)
 	if a, err := disc.Announce(disc.AnnounceConfig{
@@ -675,6 +700,7 @@ func (b *Bridge) opJoin(req request) {
 		b.chat.SetFilter(b.isMutedIP)
 		b.roomName = name
 		g.SetVoiceSink(b.onVoiceFrame)
+		g.SetMusicSink(b.onMusicAU)
 		g.SetScreenSink(b.onScreenChunk)
 		go b.acceptLoop(g.Flow(), xfer, b.chat)
 		g.StartHeartbeat()
@@ -1266,6 +1292,11 @@ func (b *Bridge) handleCallSignal(sig chat.CallSignal) {
 			fields["left"] = sig.FromIP
 		}
 		b.send(fields)
+		return
+	}
+	switch sig.Action {
+	case "music-request", "music-request-cancel", "music-approve", "music-reject", "music-start", "music-stop":
+		b.handleMusicSignal(sig)
 		return
 	}
 	if sig.ToIP != self {
@@ -1950,6 +1981,433 @@ func (b *Bridge) emitScreenFrame(peer string, jpegBytes []byte) {
 	})
 }
 
+// ---- 全局音乐(本地文件,房主把关) ----
+// 模型:房主开播全员听;成员想当 DJ 先申请,房主批准后其流经主机中继给全员,
+// 主机 mesh 层只转发获批 DJ 的音乐帧(见 mesh.forwardMusic)。
+
+func (b *Bridge) emitMusicState(phase, reason, peer, name, title string) {
+	b.send(map[string]any{
+		"type": "event", "name": "music-state",
+		"state": phase, "peer": peer, "peerName": name, "title": title, "reason": reason,
+	})
+}
+
+func (b *Bridge) resetMusic(reason string, notify bool) {
+	b.resetMusicErr(reason, notify, "")
+}
+
+func (b *Bridge) resetMusicErr(reason string, notify bool, errText string) {
+	b.musMu.Lock()
+	if b.musPhase == "" || b.musPhase == "idle" {
+		b.musMu.Unlock()
+		return
+	}
+	peer, name := b.musPeerIP, b.musPeerName
+	if b.musStop != nil {
+		close(b.musStop)
+		b.musStop = nil
+	}
+	player := b.musPlayer
+	b.musPlayer = nil
+	dec := b.musDec
+	b.musDec = nil
+	b.musDecFail = false
+	b.musLastSeq = 0
+	b.musPhase = "idle"
+	b.musPeerIP = ""
+	b.musPeerName = ""
+	b.musTitle = ""
+	b.musMu.Unlock()
+
+	b.mu.Lock()
+	host := b.host
+	b.mu.Unlock()
+	if host != nil {
+		host.SetMusicFrom("")
+	}
+	if player != nil {
+		player.Close()
+	}
+	if dec != nil {
+		dec.Close()
+	}
+	if notify {
+		b.sendCallSignal("", "music-stop")
+	}
+	fields := map[string]any{
+		"type": "event", "name": "music-state",
+		"state": "ended", "peer": peer, "peerName": name, "reason": reason,
+	}
+	if errText != "" {
+		fields["error"] = errText
+	}
+	b.send(fields)
+}
+
+func (b *Bridge) opMusicPlay(req request) {
+	if req.Path == "" {
+		b.errID(req.ID, "缺少音频文件路径")
+		return
+	}
+	b.mu.Lock()
+	hosting := b.state == "hosting"
+	b.mu.Unlock()
+	b.musMu.Lock()
+	phase := b.musPhase
+	allowed := (hosting && (phase == "" || phase == "idle")) || (!hosting && phase == "approved")
+	if !allowed {
+		b.musMu.Unlock()
+		if !hosting && (phase == "" || phase == "idle") {
+			b.errID(req.ID, "需要房主批准后才能播放")
+		} else {
+			b.errID(req.ID, "已有音乐会话进行中")
+		}
+		return
+	}
+	stop := make(chan struct{})
+	b.musStop = stop
+	b.musMu.Unlock()
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "starting"})
+	go b.broadcastLoop(req.Path, stop)
+}
+
+func (b *Bridge) opMusicRequest(req request) {
+	b.mu.Lock()
+	mgr, guest := b.chat, b.guest
+	hosting := b.state == "hosting"
+	b.mu.Unlock()
+	if mgr == nil || guest == nil || hosting {
+		b.errID(req.ID, "只有成员可以申请播放")
+		return
+	}
+	b.musMu.Lock()
+	if b.musPhase != "" && b.musPhase != "idle" {
+		b.musMu.Unlock()
+		b.errID(req.ID, "已有音乐会话进行中")
+		return
+	}
+	b.musPhase = "requesting"
+	b.musPeerIP = guest.HostIP().String()
+	b.musMu.Unlock()
+	if err := mgr.SendCall(b.musPeerIP, "music-request"); err != nil {
+		b.resetMusicErr("failed", false, err.Error())
+		b.errID(req.ID, "申请失败: %v", err)
+		return
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "requesting"})
+}
+
+func (b *Bridge) opMusicRespond(req request) {
+	b.mu.Lock()
+	mgr, host := b.chat, b.host
+	hosting := b.state == "hosting"
+	b.mu.Unlock()
+	if mgr == nil || !hosting {
+		b.errID(req.ID, "只有房主可以审批播放申请")
+		return
+	}
+	b.musMu.Lock()
+	if b.musPhase != "requested" {
+		b.musMu.Unlock()
+		b.errID(req.ID, "当前没有待处理的申请")
+		return
+	}
+	peer := b.musPeerIP
+	if req.Accept {
+		b.musPhase = "listening"
+	}
+	b.musMu.Unlock()
+	if !req.Accept {
+		_ = mgr.SendCall(peer, "music-reject")
+		b.resetMusic("local", false)
+		b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended"})
+		return
+	}
+	if host != nil {
+		host.SetMusicFrom(peer)
+	}
+	if err := mgr.SendCall(peer, "music-approve"); err != nil {
+		b.resetMusicErr("failed", false, err.Error())
+		b.errID(req.ID, "批准失败: %v", err)
+		return
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "listening", "peer": peer})
+}
+
+func (b *Bridge) opMusicStop(req request) {
+	b.musMu.Lock()
+	phase, peer := b.musPhase, b.musPeerIP
+	b.musMu.Unlock()
+	if phase == "" || phase == "idle" {
+		b.errID(req.ID, "没有进行中的音乐会话")
+		return
+	}
+	if phase == "requesting" {
+		// 取消申请要告诉房主清掉待批条。
+		b.sendCallSignal(peer, "music-request-cancel")
+	}
+	// 广播中停 = 通知全员;聆听中停 = 仅本机退出;
+	// 房主聆听时停 = 切断 DJ(只通知 DJ 本人,由 resetMusic 的广播带到)。
+	b.mu.Lock()
+	hosting := b.state == "hosting"
+	b.mu.Unlock()
+	if phase == "listening" && hosting && peer != "" {
+		b.sendCallSignal(peer, "music-stop")
+	}
+	b.resetMusic("local", phase == "broadcasting")
+	b.send(map[string]any{"type": "ok", "id": req.ID, "state": "ended", "peer": peer})
+}
+
+func (b *Bridge) opMusicMute(req request) {
+	b.musMu.Lock()
+	b.musMuted = req.Muted
+	player := b.musPlayer
+	if req.Muted {
+		b.musPlayer = nil
+	}
+	b.musMu.Unlock()
+	if req.Muted && player != nil {
+		player.Close()
+	}
+	b.send(map[string]any{"type": "ok", "id": req.ID, "muted": req.Muted})
+}
+
+func (b *Bridge) handleMusicSignal(sig chat.CallSignal) {
+	switch sig.Action {
+	case "music-request":
+		b.mu.Lock()
+		hosting := b.state == "hosting"
+		b.mu.Unlock()
+		if !hosting {
+			return
+		}
+		b.musMu.Lock()
+		if b.musPhase != "" && b.musPhase != "idle" {
+			b.musMu.Unlock()
+			b.sendCallSignal(sig.FromIP, "music-reject")
+			return
+		}
+		b.musPhase = "requested"
+		b.musPeerIP = sig.FromIP
+		b.musPeerName = sig.FromName
+		b.musMu.Unlock()
+		b.emitMusicState("requested", "", sig.FromIP, sig.FromName, "")
+	case "music-request-cancel":
+		b.musMu.Lock()
+		ok := b.musPhase == "requested" && b.musPeerIP == sig.FromIP
+		b.musMu.Unlock()
+		if ok {
+			b.resetMusic("remote", false)
+		}
+	case "music-approve":
+		b.musMu.Lock()
+		ok := b.musPhase == "requesting" && b.musPeerIP == sig.FromIP
+		if ok {
+			b.musPhase = "approved"
+		}
+		b.musMu.Unlock()
+		if ok {
+			b.emitMusicState("approved", "", sig.FromIP, sig.FromName, "")
+		}
+	case "music-reject":
+		b.musMu.Lock()
+		ok := b.musPhase == "requesting" && b.musPeerIP == sig.FromIP
+		b.musMu.Unlock()
+		if ok {
+			b.resetMusic("rejected", false)
+		}
+	case "music-start":
+		b.musMu.Lock()
+		if b.musPhase == "broadcasting" {
+			b.musMu.Unlock()
+			return
+		}
+		b.musPhase = "listening"
+		b.musPeerIP = sig.FromIP
+		b.musPeerName = sig.FromName
+		b.musLastSeq = 0
+		b.musMu.Unlock()
+		b.emitMusicState("listening", "", sig.FromIP, sig.FromName, "")
+		// 成员 DJ 的开播广播由 chat 层经主机自动转发给全员,这里不再重复转播。
+	case "music-stop":
+		b.musMu.Lock()
+		phase := b.musPhase
+		b.musMu.Unlock()
+		if phase == "listening" {
+			// DJ 的停止广播已由 chat 层经主机转发给全员,本地直接收尾即可。
+			b.resetMusic("remote", false)
+		} else if phase == "broadcasting" {
+			// DJ 收到房主的切断:停播(不回发,房主已在收尾)。
+			b.resetMusic("remote", false)
+		}
+	}
+}
+
+func (b *Bridge) sendMusicAU(pts int64, seq uint32, au []byte) error {
+	b.mu.Lock()
+	host, guest := b.host, b.guest
+	b.mu.Unlock()
+	if host != nil {
+		return host.SendMusicAll(pts, seq, au)
+	}
+	if guest != nil {
+		return guest.SendMusic(pts, seq, au)
+	}
+	return fmt.Errorf("不在房间中")
+}
+
+// broadcastLoop 解码本地文件 → 本地播放原件 + AAC 编码分发,按音频时钟节拍推进。
+func (b *Bridge) broadcastLoop(path string, stop <-chan struct{}) {
+	defer func() { _ = recover() }()
+	src, err := music.Open(path)
+	if err != nil {
+		b.resetMusicErr("failed", false, err.Error())
+		return
+	}
+	defer src.Close()
+	enc, err := music.NewAACEncoder(music.SampleRate, music.Channels, 128000)
+	if err != nil {
+		b.resetMusicErr("failed", false, err.Error())
+		return
+	}
+	defer enc.Close()
+	player, _ := music.NewPlayer() // 本地播放失败不中断分发
+
+	title := filepath.Base(path)
+	b.musMu.Lock()
+	b.musPhase = "broadcasting"
+	b.musTitle = title
+	b.musPlayer = player
+	b.musMu.Unlock()
+	b.sendCallSignal("", "music-start")
+	b.emitMusicState("broadcasting", "", "", "", title)
+
+	var pending []float32
+	var samplePos int64
+	var seq uint32
+	start := time.Now()
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		chunk, _, eof, err := src.ReadPCM()
+		if err != nil {
+			b.resetMusicErr("failed", true, err.Error())
+			return
+		}
+		if len(chunk) > 0 {
+			if player != nil {
+				player.Enqueue(music.FloatToPCM16(chunk))
+			}
+			pending = append(pending, chunk...)
+			for len(pending) >= music.FrameSamples*music.Channels {
+				frame := append([]float32(nil), pending[:music.FrameSamples*music.Channels]...)
+				pending = pending[music.FrameSamples*music.Channels:]
+				aus, err := enc.Encode(frame)
+				if err != nil {
+					b.resetMusicErr("failed", true, err.Error())
+					return
+				}
+				pts := samplePos * 10_000_000 / music.SampleRate
+				for _, au := range aus {
+					seq++
+					if err := b.sendMusicAU(pts, seq, au); err != nil {
+						b.resetMusicErr("failed", false, "")
+						return
+					}
+				}
+				samplePos += music.FrameSamples
+			}
+			// 节拍:发送进度对齐墙钟,落后就等,超前(解码跟不上)自然跳过等待。
+			target := start.Add(time.Duration(samplePos) * time.Second / music.SampleRate)
+			if d := time.Until(target); d > 0 {
+				select {
+				case <-stop:
+					return
+				case <-time.After(d):
+				}
+			}
+		}
+		if eof {
+			if len(pending) > 0 {
+				frame := make([]float32, music.FrameSamples*music.Channels)
+				copy(frame, pending)
+				if aus, err := enc.Encode(frame); err == nil {
+					pts := samplePos * 10_000_000 / music.SampleRate
+					for _, au := range aus {
+						seq++
+						_ = b.sendMusicAU(pts, seq, au)
+					}
+				}
+			}
+			b.resetMusic("local", true)
+			return
+		}
+	}
+}
+
+// onMusicAU 是聆听端入口:解码 → 本地播放(缓冲由播放器队列吸收,丢旧不堆积)。
+func (b *Bridge) onMusicAU(fromIP string, pts int64, seq uint32, au []byte) {
+	defer func() { _ = recover() }()
+	b.musMu.Lock()
+	if b.musPhase != "listening" {
+		b.musMu.Unlock()
+		return
+	}
+	if b.musLastSeq != 0 && seq <= b.musLastSeq {
+		b.musMu.Unlock()
+		return
+	}
+	b.musLastSeq = seq
+	if b.musPeerIP == "" {
+		b.musPeerIP = fromIP
+	}
+	muted := b.musMuted
+	dec := b.musDec
+	failed := b.musDecFail
+	b.musMu.Unlock()
+	if muted || failed {
+		return
+	}
+	if dec == nil {
+		d2, err := music.NewAACDecoder()
+		if err != nil {
+			b.musMu.Lock()
+			b.musDecFail = true
+			b.musMu.Unlock()
+			b.resetMusicErr("failed", true, err.Error())
+			return
+		}
+		dec = d2
+		b.musMu.Lock()
+		if b.musDec == nil {
+			b.musDec = dec
+		} else {
+			dec = b.musDec
+			d2.Close()
+		}
+		b.musMu.Unlock()
+	}
+	pcm, err := dec.Decode(au)
+	if err != nil || len(pcm) == 0 {
+		return
+	}
+	b.musMu.Lock()
+	player := b.musPlayer
+	if player == nil && !b.musMuted {
+		if p2, perr := music.NewPlayer(); perr == nil {
+			player = p2
+			b.musPlayer = p2
+		}
+	}
+	b.musMu.Unlock()
+	if player != nil {
+		player.Enqueue(music.FloatToPCM16(pcm))
+	}
+}
+
 func (b *Bridge) opCallHangup(req request) {
 	b.mu.Lock()
 	mgr := b.chat
@@ -2417,12 +2875,15 @@ func (b *Bridge) teardownLocked() {
 		b.chat.Close()
 		b.chat = nil
 	}
+	b.resetMusic("local", false)
 	if b.host != nil {
+		b.host.SetMusicSink(nil)
 		b.host.SetScreenSink(nil)
 		b.host.SetVoiceSink(nil)
 		b.host.ClearVoicePair(b.selfIPLocked())
 	}
 	if b.guest != nil {
+		b.guest.SetMusicSink(nil)
 		b.guest.SetScreenSink(nil)
 		b.guest.SetVoiceSink(nil)
 	}
